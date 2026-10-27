@@ -1,7 +1,7 @@
 {
   "name": "model-loom",
   "productName": "Model Loom",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Desktop workspace for AI agents: local and online models in one team, with images, video and audio",
   "license": "MIT",
   "private": true,

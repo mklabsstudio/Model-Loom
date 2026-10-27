@@ -54,7 +54,7 @@
   $('panel-more').onclick = () => {
     const menu = $('menu');
     const items = [
-      ['Open folder in Finder', () => window.desk.files.reveal(folder(), '.')],
+      [navigator.userAgent.includes('Windows') ? 'Open folder in File Explorer' : 'Open folder in Finder', () => window.desk.files.reveal(folder(), '.')],
       ['Open folder in default app', () => window.desk.files.open(folder(), '.')],
       ['Restart terminal', () => { setOpen(true, 'terminal'); restartTerminal(); }],
       ['Close panel', () => setOpen(false)],

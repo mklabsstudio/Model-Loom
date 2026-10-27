@@ -17,9 +17,11 @@ contextBridge.exposeInMainWorld('desk', {
   pickFiles: () => ipcRenderer.invoke('files:pick'),
   // Dropped files: the sandboxed page cannot see their paths, the preload can.
   clipboardFiles: () => ipcRenderer.invoke('clipboard:files'),
+  saveImage: (name, data) => ipcRenderer.invoke('image:save', { name, data }),
   clipboard: {
     readText: () => ipcRenderer.invoke('clipboard:read-text'),
     writeText: (text) => ipcRenderer.invoke('clipboard:write-text', { text }),
+    writeImage: (dataUrl) => ipcRenderer.invoke('clipboard:write-image', { dataUrl }),
   },
   migration: () => ipcRenderer.invoke('app:migration'),
   licenses: {

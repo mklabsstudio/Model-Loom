@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, protocol, safeStorage, session as electronSession, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, protocol, safeStorage, session as electronSession, shell, Tray } from 'electron';
 import { forkSession, getSessionMessages, listSessions, query, renameSession, tagSession } from '@anthropic-ai/claude-agent-sdk';
 import { agentBaseUrl, setTemplateDir, warmUp } from './relay.js';
 import { chatModelProblem, mediaKind, modelListing, openaiBaseUrl } from './openai.js';
@@ -228,6 +228,18 @@ ipcMain.handle('files:describe', (_event, { paths }) => paths.map(describeFile))
 // Plain text for the panel's terminal (copy, paste, its right-click menu): the system clipboard, whatever has focus.
 ipcMain.handle('clipboard:read-text', () => clipboard.readText());
 ipcMain.handle('clipboard:write-text', (_event, { text }) => clipboard.writeText(String(text ?? '')));
+// An image from the chat (its right-click menu): to the clipboard, or saved as a copy where the user picks.
+// (Electron's clipboard takes W3C ClipboardItems: the image goes as PNG, whatever its format was.)
+ipcMain.handle('clipboard:write-image', (_event, { dataUrl }) => {
+  const png = nativeImage.createFromDataURL(String(dataUrl)).toPNG();
+  return clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]);
+});
+ipcMain.handle('image:save', async (_event, { name, data }) => {
+  const result = await dialog.showSaveDialog(window, { defaultPath: path.join(app.getPath('downloads'), path.basename(String(name || 'image.png'))) });
+  if (result.canceled || !result.filePath) return { ok: false };
+  fs.writeFileSync(result.filePath, Buffer.from(String(data), 'base64'));
+  return { ok: true, path: result.filePath };
+});
 
 // Files copied in Finder (⌘C): the page sees only their icons and names, so the paths are read here. macOS keeps
 // them all in NSFilenamesPboardType (a plist); other systems give a text/uri-list of file: URLs.

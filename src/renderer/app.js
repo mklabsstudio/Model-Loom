@@ -551,6 +551,9 @@
   // Restore the saved position before enabling motion, so startup does not play a collapse.
   // Windows draws no window shadow between the panes, so they get borders of their own there (style.css).
   document.body.classList.toggle('platform-win', navigator.userAgent.includes('Windows'));
+  // The system's file manager by its own name: File Explorer on Windows, Finder on macOS.
+  const SHOW_IN_FILES = navigator.userAgent.includes('Windows') ? 'Show in File Explorer' : 'Show in Finder';
+  $('viewer-reveal').textContent = SHOW_IN_FILES;
   document.body.classList.add('sidebar-initializing');
   try { setSidebarHidden(localStorage.getItem('sidebar-hidden') === '1'); } catch { /* shown by default */ }
   getComputedStyle(document.body).getPropertyValue('--sidebar-progress');
@@ -900,7 +903,7 @@
           newChatIn(picked);
         } },
         ...(folder ? [{ separator: true },
-          { label: 'Show in Finder', run: () => window.desk.files.reveal(folder, '.') },
+          { label: SHOW_IN_FILES, run: () => window.desk.files.reveal(folder, '.') },
           { label: 'Copy path', run: () => navigator.clipboard.writeText(folder) }] : []),
       ]);
     }
@@ -1694,7 +1697,8 @@
         }
         img.src = `data:${preview.mediaType};base64,${preview.data}`;
         img.title = file;
-        img.onclick = () => showAttachment({ kind: 'image', name: file, path: `${session.cwd}/${file.replace(/^\.\//, '')}`, mediaType: preview.mediaType, data: preview.data });
+        img.dataset.path = `${session.cwd}/${file.replace(/^\.\//, '')}`;
+        img.onclick = () => showAttachment({ kind: 'image', name: file, path: img.dataset.path, mediaType: preview.mediaType, data: preview.data });
       });
     }
   }
@@ -1761,6 +1765,7 @@
       const item = { kind: 'image', name: file, path: `${session.cwd}/${file}`, mediaType: preview.mediaType, data: preview.data };
       const figure = el('figure', 'generated-image');
       const img = Object.assign(el('img'), { src: `data:${preview.mediaType};base64,${preview.data}`, alt: file });
+      img.dataset.path = item.path;
       figure.onclick = () => showAttachment(item);
       figure.title = `${file}\nClick to view`;
       figure.append(img, el('figcaption', '', escapeHtml(file)));
@@ -2982,6 +2987,27 @@
   // A preview of an attachment over the chat (not the side panel: its browser is a native view that
   // would draw over it). Images carry their data; a file is read as text when it is text.
   let viewerReturn = null;
+  // Right click on an image in a chat: open it, add it to the message being written, copy it, show its file in
+  // Finder / File Explorer (an image of the project), or save a copy elsewhere.
+  document.addEventListener('contextmenu', (event) => {
+    const img = event.target.closest?.('img');
+    if (!img || !img.closest('#messages') || !img.src.startsWith('data:')) return;
+    const [, mediaType, data] = /^data:([^;,]+);base64,(.*)$/.exec(img.src) || [];
+    if (!data) return;
+    event.preventDefault();
+    const file = img.dataset.path || '';
+    const name = (file.split(/[\\/]/).pop()) || img.alt || 'image.png';
+    const item = { kind: 'image', name, path: file || undefined, mediaType, data };
+    const slash = file.lastIndexOf('/');
+    openMenu({ getBoundingClientRect: () => ({ left: event.clientX, bottom: event.clientY }) }, [
+      { label: 'Open image', run: () => showAttachment(item) },
+      { label: 'Add to chat', run: () => addAttachments([{ kind: 'image', name, mediaType, data }]) },
+      { label: 'Copy image', run: async () => { await window.desk.clipboard.writeImage(img.src); showToast('Image copied'); } },
+      ...(slash > 0 ? [{ label: SHOW_IN_FILES, run: () => window.desk.files.reveal(file.slice(0, slash), file.slice(slash + 1)) }] : []),
+      { label: 'Save a copy…', run: async () => { const r = await window.desk.saveImage(name, data); if (r?.ok) showToast(`Saved ${r.path}`); } },
+    ]);
+  });
+
   async function showAttachment(item) {
     const slash = item.path ? item.path.lastIndexOf('/') : -1;
     const where = slash > 0 ? [item.path.slice(0, slash), item.path.slice(slash + 1)] : null;
@@ -2998,7 +3024,7 @@
       const skill = await window.desk.skills.read(item.id).catch((error) => ({ error: error.message }));
       body.replaceChildren(skill?.text ? el('pre', 'viewer-text', escapeHtml(skill.text)) : el('p', 'viewer-note', escapeHtml(`Cannot show this skill${skill?.error ? `: ${skill.error}` : ''}.`)));
     } else if (item.kind === 'folder' || !where) {
-      body.replaceChildren(el('p', 'viewer-note', item.kind === 'folder' ? 'A folder: open it in Finder to see what is inside.' : 'No preview for this attachment.'));
+      body.replaceChildren(el('p', 'viewer-note', item.kind === 'folder' ? (navigator.userAgent.includes('Windows') ? 'A folder: open it in File Explorer to see what is inside.' : 'A folder: open it in Finder to see what is inside.') : 'No preview for this attachment.'));
     } else {
       body.replaceChildren(el('p', 'viewer-note', 'Loading…'));
       const media = MEDIA_FILE.test(where[1]) ? await window.desk.files.media(...where).catch(() => null) : null;
