@@ -1,0 +1,88 @@
+{
+  "name": "model-loom",
+  "productName": "Model Loom",
+  "version": "0.1.0",
+  "description": "Desktop workspace for AI agents: local and online models in one team, with images, video and audio",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "check": "for f in src/*.js src/renderer/*.js src/renderer/locales/*.js scripts/*.mjs; do node --check $f || exit 1; done",
+    "test:multi": "node --experimental-test-module-mocks --test tests/multi-roles.test.mjs",
+    "test:context": "node --test tests/context.test.mjs",
+    "test:images": "node --experimental-test-module-mocks --test tests/image-tools.test.mjs",
+    "test:profiles": "node --experimental-test-module-mocks --test tests/tool-profile.test.mjs",
+    "postinstall": "node scripts/macos-dev-app.mjs",
+    "app": "open \"$PWD/node_modules/electron/dist/Electron.app\" --args \"$PWD\"",
+    "dist": "node scripts/licenses.mjs && electron-builder --mac --arm64",
+    "licenses": "node scripts/licenses.mjs",
+    "dist:win": "node scripts/licenses.mjs && electron-builder --win --x64 -c.npmRebuild=false"
+  },
+  "build": {
+    "appId": "dev.modelloom.desktop",
+    "productName": "Model Loom",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "THIRD_PARTY_NOTICES.md",
+      "LICENSE"
+    ],
+    "asarUnpack": [
+      "node_modules/node-pty/**",
+      "node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**",
+      "node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/**"
+    ],
+    "afterPack": "scripts/macos-after-pack.mjs",
+    "mac": {
+      "files": ["!node_modules/@anthropic-ai/claude-agent-sdk-win32-*/**"],
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.developer-tools",
+      "identity": null,
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "Model Loom connects to the model server you set as Base URL, which can be on your local network."
+      },
+      "icon": "build/icon.icon"
+    },
+    "win": {
+      "files": ["!node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**"],
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Model-Loom-Setup-${version}.${ext}"
+    }
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.308",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "node-pty": "1.1.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "electron": "44.9.3",
+    "electron-builder": "26.17.0"
+  }
+}

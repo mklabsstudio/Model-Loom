@@ -1,0 +1,28 @@
+// electron-builder afterPack hook (macOS): give the packaged Model Loom.app the same Local Network
+// identity as the development app (see macos-identity.mjs), then sign it. electron-builder's own
+// signing is off (mac.identity: null) so this signature is the one that ships.
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describeIdentity, giveOwnUuid, signingIdentity } from './macos-identity.mjs';
+
+export default async function afterPack({ appOutDir, packager, electronPlatformName }) {
+  if (electronPlatformName !== 'darwin') return;
+  const { productFilename, id } = packager.appInfo;
+  const app = path.join(appOutDir, `${productFilename}.app`);
+
+  // node-pty starts shells through spawn-helper, which must be executable ("posix_spawnp failed").
+  const pty = path.join(app, 'Contents', 'Resources', 'app.asar.unpacked', 'node_modules', 'node-pty');
+  for (const helper of [path.join(pty, 'build', 'Release', 'spawn-helper'), path.join(pty, 'prebuilds', 'darwin-arm64', 'spawn-helper')]) {
+    if (fs.existsSync(helper)) fs.chmodSync(helper, 0o755);
+  }
+
+  // The same UUID on every build of this app ID, so a rebuild keeps its Local Network grant.
+  const uuid = crypto.createHash('sha256').update(`${id} local network`).digest('hex').slice(0, 32);
+  giveOwnUuid(path.join(app, 'Contents', 'MacOS', productFilename), path.join(app, 'Contents', 'Resources', 'agent-desk-uuid'), uuid);
+
+  const identity = signingIdentity();
+  execFileSync('codesign', ['--force', '--deep', '--sign', identity, app], { stdio: 'inherit' });
+  console.log(`Model Loom: packaged app signed ${describeIdentity(identity)}`);
+}

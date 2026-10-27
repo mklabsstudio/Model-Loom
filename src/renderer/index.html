@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; media-src 'self' desk-media:">
+  <title>Model Loom</title>
+  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="chat-header">
+    <nav class="header-nav" aria-label="Chat navigation">
+      <button id="app-menu" class="icon-button" type="button" title="Application menu" aria-label="Application menu" aria-haspopup="menu" aria-expanded="false">
+        <svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h8"/></svg>
+      </button>
+      <button id="sidebar-toggle" class="icon-button sidebar-toggle" type="button" title="Hide sidebar ⌘B" aria-label="Hide sidebar ⌘B" aria-controls="sidebar" aria-expanded="true">
+        <svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M7.5 3.5v13"/></svg>
+      </button>
+      <button id="chat-back" class="icon-button nav-arrow" type="button" title="Previous chat" aria-label="Previous chat" disabled><svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><path d="M12 4.5 6.5 10l5.5 5.5"/></svg></button>
+      <button id="chat-forward" class="icon-button nav-arrow" type="button" title="Next chat" aria-label="Next chat" disabled><svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><path d="m8 4.5 5.5 5.5L8 15.5"/></svg></button>
+    </nav>
+    <div class="title-block">
+      <button id="title-switch" class="title-switch" type="button" title="Switch chat" aria-haspopup="dialog" aria-controls="search-dialog">
+        <span id="chat-title" class="chat-title">Model Loom</span>
+        <svg viewBox="0 0 20 20" class="ico title-chevron" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
+      </button>
+    </div>
+    <div class="header-actions">
+      <span id="status" class="status idle" role="status"></span>
+      <button id="changes-badge" class="changes-badge" type="button" title="Changes" hidden>
+        <span class="plus" id="changes-added"></span><span class="minus" id="changes-removed"></span><span class="chev">›</span>
+      </button>
+      <nav class="panel-tabs" aria-label="Workspace tools">
+        <button type="button" id="panel-toggle" class="panel-tab" data-pane="overview" title="Overview" aria-label="Overview" aria-controls="panel" aria-expanded="false"><svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6 8h2M6 12h2M10 8h4M10 12h4"/></svg></button>
+        <button type="button" class="panel-tab" data-pane="terminal" title="Terminal" aria-label="Terminal" aria-controls="panel" aria-expanded="false"><svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><path d="M4 6l4 4-4 4M10 15h6"/></svg></button>
+        <button type="button" class="panel-tab" data-pane="changes" title="Changes" aria-label="Changes" aria-controls="panel" aria-expanded="false"><svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><rect x="4" y="3" width="12" height="14" rx="2"/><path d="M10 6v5M7.5 8.5h5M7.5 14h5"/></svg></button>
+        <button type="button" class="panel-tab" data-pane="browser" title="Browser" aria-label="Browser" aria-controls="panel" aria-expanded="false"><svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c2.2 2.2 2.2 11.8 0 14M10 3c-2.2 2.2-2.2 11.8 0 14"/></svg></button>
+        <button type="button" class="panel-tab" data-pane="files" title="Files" aria-label="Files" aria-controls="panel" aria-expanded="false"><svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><path d="M3 6.5V15a1.5 1.5 0 001.5 1.5h11A1.5 1.5 0 0017 15V8a1.5 1.5 0 00-1.5-1.5H10L8.5 4.5h-4A1.5 1.5 0 003 6v.5z"/></svg></button>
+        <button type="button" id="panel-more" class="panel-tab" title="More" aria-label="More" aria-haspopup="true"><svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><circle cx="4" cy="10" r=".8"/><circle cx="10" cy="10" r=".8"/><circle cx="16" cy="10" r=".8"/></svg></button>
+      </nav>
+    </div>
+  </header>
+
+  <div class="workspace">
+  <div class="sidebar-shell">
+  <aside id="sidebar" class="sidebar">
+    <div id="sidebar-resize" class="sidebar-resize"></div>
+    <button id="new-session" class="new-chat"><svg class="side-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v13M3.5 10h13"/></svg><span>New session</span></button>
+    <button id="search-chats" class="new-chat" type="button"><svg class="side-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.75" cy="8.75" r="5.25"/><path d="M12.6 12.6l4 4"/></svg><span>Search</span></button>
+    <div id="chat-list" class="chat-list"></div>
+    <div class="sidebar-footer">
+      <img class="app-badge" src="icon.png" alt="" aria-hidden="true">
+      <span class="app-name">Model Loom</span>
+      <button id="open-settings" class="icon-button" title="Settings"><svg class="gear-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.6c.3-1 1.7-1 2 0l.3 1a1.2 1.2 0 0 0 1.7.7l.9-.5c.9-.5 1.9.5 1.4 1.4l-.5.9a1.2 1.2 0 0 0 .7 1.7l1 .3c1 .3 1 1.7 0 2l-1 .3a1.2 1.2 0 0 0-.7 1.7l.5.9c.5.9-.5 1.9-1.4 1.4l-.9-.5a1.2 1.2 0 0 0-1.7.7l-.3 1c-.3 1-1.7 1-2 0l-.3-1a1.2 1.2 0 0 0-1.7-.7l-.9.5c-.9.5-1.9-.5-1.4-1.4l.5-.9a1.2 1.2 0 0 0-.7-1.7l-1-.3c-1-.3-1-1.7 0-2l1-.3a1.2 1.2 0 0 0 .7-1.7l-.5-.9c-.5-.9.5-1.9 1.4-1.4l.9.5a1.2 1.2 0 0 0 1.7-.7z"/><circle cx="11.3" cy="10.3" r="2.6"/></svg></button>
+    </div>
+  </aside>
+  </div>
+
+  <main class="chat">
+    <section id="messages" class="messages"></section>
+
+    <div class="composer-wrap">
+      <div id="tasks" class="tasks" hidden></div>
+      <form id="composer" class="composer">
+        <div id="attachments" class="attachments" hidden></div>
+        <textarea id="input" rows="1" placeholder="Ask anything… (Enter to send, Shift+Enter for a new line)"></textarea>
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <button id="attach" type="button" class="icon-button round" title="Attach a file or a skill">＋</button>
+            <label class="mode-chip" title="Permission mode">
+              <select id="mode-select">
+                <option value="default">Ask before changes</option>
+                <option value="acceptEdits">Accept edits</option>
+                <option value="plan">Plan only</option>
+                <option value="bypassPermissions">Allow everything</option>
+              </select>
+            </label>
+          </div>
+          <div class="toolbar-right">
+            <div id="context-card" class="context-card" hidden></div>
+            <div id="context" class="context">
+              <svg viewBox="0 0 20 20" class="ring"><circle cx="10" cy="10" r="8" class="ring-track"/><circle cx="10" cy="10" r="8" class="ring-fill" id="context-ring"/></svg>
+              <span id="context-label">—</span>
+            </div>
+            <button id="stop" type="button" class="icon-button round stop" title="Stop" hidden>■</button>
+            <button id="send" type="submit" class="send" title="Send">↑</button>
+          </div>
+        </div>
+      </form>
+      <div class="composer-foot">
+        <label class="foot-chip" title="How long the model thinks before answering">
+          <select id="thinking-select">
+            <option value="low">Thinking: Low</option>
+            <option value="medium">Thinking: Medium</option>
+            <option value="high">Thinking: High</option>
+            <option value="extra">Thinking: Extra</option>
+          </select>
+        </label>
+        <label class="foot-chip ai-chip" title="Which AI answers in this chat">
+          <select id="ai-select"></select>
+        </label>
+        <button type="button" id="ai-setup" class="ai-setup" title="Add an AI in Settings → AI" hidden>Set AI</button>
+      </div>
+    </div>
+    <div id="drop-hint" class="drop-hint" hidden>Drop files to attach</div>
+    <div id="viewer" class="viewer" hidden>
+      <div class="viewer-card" role="dialog" aria-modal="true" aria-labelledby="viewer-name">
+        <div class="viewer-head">
+          <b id="viewer-name"></b>
+          <button id="viewer-open" type="button" class="ghost small">Open</button>
+          <button id="viewer-reveal" type="button" class="ghost small">Show in Finder</button>
+          <button id="viewer-close" type="button" class="icon-button" title="Close (Esc)">×</button>
+        </div>
+        <div id="viewer-body" class="viewer-body"></div>
+      </div>
+    </div>
+  </main>
+
+  <aside id="panel" class="panel" hidden>
+    <div id="panel-resize" class="panel-resize"></div>
+    <section class="pane" data-pane="overview">
+      <div class="card">
+        <button type="button" id="env-toggle" class="card-title card-toggle expanded" aria-controls="env-details" aria-expanded="true"><span>Environment</span><svg viewBox="0 0 10 10" class="disclosure-icon" aria-hidden="true"><path d="m3 1 5 4-5 4z"/></svg></button>
+        <div id="env-details" class="env-details">
+          <div class="env-main">
+            <svg viewBox="0 0 20 20" class="ico env-laptop" aria-hidden="true"><rect x="4" y="3.5" width="12" height="10" rx="1.5"/><path d="M2.5 16.5h15v-3h-15z"/></svg>
+            <span id="env-computer" class="env-name"></span>
+            <button type="button" id="env-settings" class="icon-button env-gear" title="Name and variables of this folder's environment"><svg class="gear-icon env-gear-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.6c.3-1 1.7-1 2 0l.3 1a1.2 1.2 0 0 0 1.7.7l.9-.5c.9-.5 1.9.5 1.4 1.4l-.5.9a1.2 1.2 0 0 0 .7 1.7l1 .3c1 .3 1 1.7 0 2l-1 .3a1.2 1.2 0 0 0-.7 1.7l.5.9c.5.9-.5 1.9-1.4 1.4l-.9-.5a1.2 1.2 0 0 0-1.7.7l-.3 1c-.3 1-1.7 1-2 0l-.3-1a1.2 1.2 0 0 0-1.7-.7l-.9.5c-.9.5-1.9-.5-1.4-1.4l.5-.9a1.2 1.2 0 0 0-.7-1.7l-1-.3c-1-.3-1-1.7 0-2l1-.3a1.2 1.2 0 0 0 .7-1.7l-.5-.9c-.5-.9.5-1.9 1.4-1.4l.9.5a1.2 1.2 0 0 0 1.7-.7z"/><circle cx="11.3" cy="10.3" r="2.6"/></svg></button>
+          </div>
+          <button type="button" class="row env-row" data-env="folder" title="Folder"><svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><path d="M3 6.5V15a1.5 1.5 0 001.5 1.5h11A1.5 1.5 0 0017 15V8a1.5 1.5 0 00-1.5-1.5H10L8.5 4.5h-4A1.5 1.5 0 003 6v.5z"/></svg><span id="env-folder"></span><span class="env-caret">⌄</span></button>
+          <button type="button" class="row env-row" id="env-branch-row" data-env="branch" title="Branch"><svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><circle cx="5" cy="4" r="2"/><circle cx="15" cy="5" r="2"/><circle cx="5" cy="16" r="2"/><path d="M5 6v8M15 7v1a4 4 0 0 1-4 4H9a4 4 0 0 0-4 4"/></svg><span id="env-branch"></span><span class="env-caret">⌄</span></button>
+          <button type="button" class="row env-row" data-env="model" title="Which AI answers in this chat"><svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2"/><path d="M8 2v3M12 2v3M8 15v3M12 15v3M2 8h3M2 12h3M15 8h3M15 12h3M8 8h4v4H8z"/></svg><span id="env-model"></span><span class="env-caret">⌄</span></button>
+        </div>
+      </div>
+      <div class="card">
+        <button type="button" id="ov-context-toggle" class="card-title card-toggle" aria-controls="ov-context-detail" aria-expanded="false"><span>Context</span><svg viewBox="0 0 10 10" class="disclosure-icon" aria-hidden="true"><path d="m3 1 5 4-5 4z"/></svg>
+          <span class="card-right"><span id="ov-context-percent"></span><span class="mini-bar"><span id="ov-context-fill"></span></span></span>
+        </button>
+        <div id="ov-context-detail" class="context-detail" hidden></div>
+      </div>
+      <div class="card">
+        <button type="button" id="ov-connectors-toggle" class="card-title card-toggle" aria-controls="ov-connectors" aria-expanded="false"><span>Connectors</span><svg viewBox="0 0 10 10" class="disclosure-icon" aria-hidden="true"><path d="m3 1 5 4-5 4z"/></svg><span id="ov-connectors-count" class="card-right"></span></button>
+        <div id="ov-connectors" class="overview-details" hidden></div>
+      </div>
+      <div class="card" id="ov-changes-card" hidden>
+        <button type="button" id="ov-changes-toggle" class="card-title card-toggle expanded" aria-controls="ov-changes-detail" aria-expanded="true"><span>Changes</span><svg viewBox="0 0 10 10" class="disclosure-icon" aria-hidden="true"><path d="m3 1 5 4-5 4z"/></svg></button>
+        <div id="ov-changes-detail" class="overview-details">
+          <div class="ov-changes-row">
+            <svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><rect x="4" y="3" width="12" height="14" rx="2"/><path d="M10 6v5M7.5 8.5h5M7.5 14h5"/></svg>
+            <button type="button" id="ov-changes-count" class="ov-changes-count" title="Changes" aria-controls="ov-changes-list" aria-expanded="false"></button>
+            <button type="button" id="ov-commit" class="ghost small">Commit changes</button>
+          </div>
+          <ul id="ov-changes-list" class="ov-changes-list" hidden></ul>
+        </div>
+      </div>
+      <div class="card" id="ov-outputs-card" hidden>
+        <button type="button" id="ov-outputs-toggle" class="card-title card-toggle" aria-controls="ov-outputs" aria-expanded="false"><span>Outputs</span><svg viewBox="0 0 10 10" class="disclosure-icon" aria-hidden="true"><path d="m3 1 5 4-5 4z"/></svg><span id="ov-outputs-count" class="card-right"></span></button>
+        <div id="ov-outputs" class="overview-details" hidden></div>
+      </div>
+    </section>
+
+    <section class="pane" data-pane="terminal">
+      <div class="pane-bar"><span id="term-folder" class="pane-bar-label"></span><button type="button" id="term-restart" class="ghost small">Restart</button></div>
+      <div id="term-host" class="term-host"></div>
+    </section>
+
+    <section class="pane" data-pane="changes">
+      <div class="pane-bar"><button type="button" id="changes-compare" class="compare-button" hidden></button><span id="changes-summary" class="pane-bar-label"></span><button type="button" id="changes-refresh" class="ghost small">Refresh</button></div>
+      <ul id="changes-list" class="file-list"></ul>
+      <div id="changes-diff" class="diff"></div>
+    </section>
+
+    <section class="pane" data-pane="browser">
+      <div class="browser-bar">
+        <button type="button" id="br-back" class="icon-button" title="Back">‹</button>
+        <button type="button" id="br-forward" class="icon-button" title="Forward">›</button>
+        <button type="button" id="br-reload" class="icon-button" title="Reload">↻</button>
+        <input id="br-url" type="text" spellcheck="false" placeholder="Search or enter address">
+      </div>
+      <div id="browser-host" class="browser-host"><div class="browser-empty">Type an address above. The agent can also open pages here with its browser tools.</div></div>
+    </section>
+
+    <section class="pane" data-pane="files">
+      <div class="pane-bar"><span id="files-path" class="pane-bar-label"></span><button type="button" id="files-up" class="ghost small">Up</button></div>
+      <ul id="files-list" class="file-list"></ul>
+      <div id="files-preview" class="file-preview" hidden></div>
+    </section>
+  </aside>
+  </div>
+
+  <div id="menu" class="menu" hidden></div>
+  <div id="submenu" class="menu" hidden></div>
+
+  <dialog id="search-dialog" class="search-dialog" aria-label="Search">
+    <div class="search-head">
+      <input id="search-input" type="text" placeholder="Search" autocomplete="off" spellcheck="false">
+      <button id="search-close" type="button" class="icon-button" title="Close (Esc)">×</button>
+    </div>
+    <nav id="search-tabs" class="search-tabs" role="tablist">
+      <button type="button" class="search-tab active" data-type="all" role="tab">All</button>
+      <button type="button" class="search-tab" data-type="sessions" role="tab">Sessions</button>
+      <button type="button" class="search-tab" data-type="code" role="tab">Code</button>
+    </nav>
+    <div id="search-results" class="search-results" role="listbox"></div>
+    <div class="search-foot">
+      <span>Close <kbd>Esc</kbd></span>
+      <span>Change type <kbd>←</kbd><kbd>→</kbd></span>
+      <span>Open <kbd>↵</kbd></span>
+    </div>
+  </dialog>
+
+  <dialog id="skill-picker" class="skill-picker" aria-labelledby="skill-picker-title">
+    <div class="skill-picker-head">
+      <h2 id="skill-picker-title">Skills</h2>
+      <button id="skill-picker-close" type="button" class="icon-button" title="Close (Esc)">×</button>
+    </div>
+    <input id="skill-picker-search" type="search" placeholder="Search skills" autocomplete="off">
+    <div id="skill-picker-list" class="skill-picker-list" role="listbox"></div>
+  </dialog>
+
+  <dialog id="ai-editor" class="ai-editor" aria-labelledby="ai-editor-title">
+    <div class="ai-editor-head">
+      <h2 id="ai-editor-title">Add AI</h2>
+      <button id="ai-editor-close" type="button" class="icon-button" title="Close (Esc)">×</button>
+    </div>
+    <div id="ai-editor-body" class="ai-editor-body"></div>
+  </dialog>
+
+  <dialog id="multi-editor" class="multi-editor" aria-labelledby="multi-editor-title">
+    <div class="multi-editor-head">
+      <h2 id="multi-editor-title">New Multi AI</h2>
+      <button id="multi-editor-close" type="button" class="icon-button" title="Close (Esc)">×</button>
+    </div>
+    <div id="multi-editor-body" class="multi-editor-body"></div>
+  </dialog>
+
+  <dialog id="compress-dialog" class="env-dialog" aria-labelledby="compress-dialog-title">
+    <form id="compress-form" method="dialog">
+      <h2 id="compress-dialog-title">Compress for AI</h2>
+      <p id="compress-dialog-chat" class="hint"></p>
+      <label>AI
+        <select name="provider"></select>
+      </label>
+      <label>Context, tokens
+        <input name="contextWindow" type="text" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="Model's limit">
+        <span class="hint">The window the new chat should fit; the summary and the newest turns take about 40% of it. 10k is 10000.</span>
+        <span class="hint">Empty: the model's own limit, from its Context in Settings → AI → Limits or what its server reports.</span>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" id="compress-cancel">Cancel</button>
+        <button type="submit" class="primary">Compress</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="env-dialog" class="env-dialog" aria-labelledby="env-dialog-title">
+    <form id="env-form" method="dialog">
+      <h2 id="env-dialog-title">Environment</h2>
+      <p id="env-dialog-folder" class="hint"></p>
+      <label>Name
+        <input name="name" type="text" spellcheck="false" autocomplete="off">
+      </label>
+      <label>Variables
+        <span class="env-preset-row">
+          <select name="preset" aria-label="Preset"></select>
+          <input name="presetName" type="text" spellcheck="false" autocomplete="off" placeholder="Preset name" aria-label="Preset name" hidden>
+          <button type="button" class="ghost small" id="env-preset-delete" hidden>Delete preset</button>
+        </span>
+        <textarea name="envText" rows="7" spellcheck="false" placeholder="KEY=VALUE"></textarea>
+        <span class="hint">KEY=VALUE, one per line, for every chat started in this folder. They come after the environment variables in Settings → General and win over them. Applied to sessions started after saving.</span>
+        <span class="hint" id="env-preset-hint" hidden>Saved in the preset: every folder that uses it gets the change.</span>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" id="env-cancel">Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="settings-dialog">
+    <div class="settings-head">
+      <h2>Settings</h2>
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab active" data-tab="general" role="tab">General</button>
+        <button type="button" class="tab" data-tab="appearance" role="tab">Appearance</button>
+        <button type="button" class="tab" data-tab="ai" role="tab">AI</button>
+        <button type="button" class="tab" data-tab="multi" role="tab" id="multi-tab" disabled title="Add a second AI in the AI tab first">Multi AI</button>
+        <button type="button" class="tab" data-tab="skills" role="tab">Skills</button>
+        <button type="button" class="tab" data-tab="rules" role="tab">Rules</button>
+        <button type="button" class="tab" data-tab="plugins" role="tab">Plugins</button>
+        <button type="button" class="tab" data-tab="usage" role="tab">Usage</button>
+        <button type="button" class="tab" data-tab="licenses" role="tab">Licenses</button>
+      </nav>
+    </div>
+    <form method="dialog" id="settings-form" class="tab-panel" data-panel="general">
+      <label>Language
+        <select name="language">
+          <option value="en">English</option>
+          <option value="uk">Українська</option>
+          <option value="de">Deutsch</option>
+          <option value="es">Español</option>
+          <option value="fr">Français</option>
+          <option value="it">Italiano</option>
+          <option value="ko">한국어</option>
+          <option value="pl">Polski</option>
+          <option value="pt">Português (Brasil)</option>
+          <option value="tr">Türkçe</option>
+        </select>
+      </label>
+      <label class="check"><input name="openAtLogin" type="checkbox"> Open Model Loom at login
+        <span class="hint">Starts with macOS, so your chats are a click away.</span>
+      </label>
+      <label class="check"><input name="warmCache" type="checkbox"> Warm up the model before the first message
+        <span class="hint">On the new-chat screen a local or LAN model server reads the folder's system prompt and tools ahead of time, so the first answer starts sooner.</span>
+      </label>
+      <label>Default permission mode
+        <select name="permissionMode">
+          <option value="default">Ask before changes</option>
+          <option value="acceptEdits">Accept edits</option>
+          <option value="plan">Plan only</option>
+          <option value="bypassPermissions">Allow everything</option>
+        </select>
+      </label>
+      <label class="check"><input name="isolateConfig" type="checkbox"> Separate Claude config for Model Loom
+        <span class="hint">Use a separate chat and memory store. Global plugins are excluded from Model Loom in either mode; select individual skills and agents in Plugins. A CLAUDE_CONFIG_DIR below takes precedence.</span>
+      </label>
+      <label class="check"><input name="leanTools" type="checkbox"> Lean tool set
+        <span class="hint">Start with tools for each AI's role. Browser, images, audio, video and remote tools load when needed. Turn off to expose the full built-in tool set.</span>
+      </label>
+      <label>API timeout, minutes
+        <input name="apiTimeoutMin" type="number" min="1" max="240" step="1">
+        <span class="hint">How long a chat waits for the model server to answer one request before it retries or stops. A slow local model or a free online one may need more; 10 is Claude Code's own default.</span>
+      </label>
+      <label>Claude Code chats in the list
+        <select name="claudeCodeChats">
+          <option value="bottom">Below your chats</option>
+          <option value="top">Above your chats</option>
+        </select>
+        <span class="hint">Chats from Claude Code (the Claude app, the terminal) have a section of their own. One you continue in Model Loom also shows in Recent and its folder.</span>
+      </label>
+      <div class="storage">
+        <span class="storage-title">Storage</span>
+        <div class="storage-row">
+          <span><b>App cache</b> <span id="storage-cache" class="storage-size">…</span><span class="hint">Pages, compiled code and GPU shaders, and chats' warm-up prompts. Rebuilt when needed.</span></span>
+          <button type="button" id="clear-cache" class="ghost small">Clear chat cache</button>
+        </div>
+        <div class="storage-row">
+          <span><b>Model Loom chats</b> <span id="storage-chats" class="storage-size">…</span><span class="hint">Deleted chats go to the Trash in one folder, "Model Loom chats" with the date, so they can be put back. Chats from Claude Code are not deleted.</span></span>
+          <button type="button" id="delete-chats" class="ghost small danger">Delete all chats</button>
+        </div>
+      </div>
+      <label>Environment variables
+        <textarea name="envText" rows="9" spellcheck="false" placeholder="KEY=VALUE, one per line. These win over the fields above."></textarea>
+        <span class="hint">Applied to sessions started after saving.</span>
+      </label>
+      <p id="settings-error" class="error" hidden></p>
+      <div class="dialog-actions">
+        <button value="cancel" class="ghost">Cancel</button>
+        <button id="save-settings" value="save" class="primary">Save</button>
+      </div>
+    </form>
+
+    <section class="tab-panel appearance-panel" data-panel="appearance" hidden>
+      <p class="hint">The theme applies right away and stays for the next start.</p>
+      <div id="theme-grid" class="theme-grid" role="radiogroup" aria-label="Theme"></div>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" data-close>Close</button>
+      </div>
+    </section>
+
+    <section class="tab-panel ai-panel" data-panel="ai" hidden>
+      <p class="hint" data-i18n-html="ai-hint">Each AI is a model server with its own address, API key and model. New chats start with the <b>Default</b> one. A saved AI can be picked in the menu under the chat box. <span class="os-mac">Keys are stored encrypted in the macOS keychain.</span><span class="os-win">Keys are stored encrypted by Windows (DPAPI) for your Windows account.</span></p>
+      <div id="claude-account" class="claude-account" hidden>
+        <div class="claude-account-head">
+          <span class="claude-account-title">Anthropic account</span>
+          <span id="claude-account-state" class="claude-account-state on"></span>
+          <span class="claude-account-actions">
+            <button type="button" id="claude-add-ai" class="primary small">Add models…</button>
+            <button type="button" id="claude-signout" class="ghost small">Sign out</button>
+          </span>
+        </div>
+        <div id="claude-models" class="claude-models" hidden>
+          <div id="claude-models-list" class="claude-models-list"></div>
+          <div class="claude-models-actions">
+            <button type="button" id="claude-models-cancel" class="ghost small">Cancel</button>
+            <button type="button" id="claude-models-add" class="primary small">Add</button>
+          </div>
+        </div>
+        <p class="hint" data-i18n-html="claude-account-hint">Signed in with Claude Code's own <code>claude auth login</code> in the terminal, on Anthropic's page; Model Loom never sees your credentials. An AI with no address and no API key uses this account.</p>
+      </div>
+      <div id="ai-list" class="ai-list"></div>
+      <div class="skills-toolbar">
+        <button type="button" id="ai-add" class="ghost small">Add AI</button>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" data-close>Close</button>
+      </div>
+    </section>
+
+    <section class="tab-panel ai-panel" data-panel="multi" hidden>
+      <p class="hint" data-i18n-html="multi-hint">A Multi AI joins several AIs in one chat. Give each AI its roles: the one with <b>Planning</b> leads (else the first one), talks to you and hands the work of the other roles to their AIs for the whole chat. Pick it in the AI menu under the chat box. How to write rules: Multi_Readme.md.</p>
+      <div id="multi-list" class="ai-list"></div>
+      <div class="skills-toolbar">
+        <button type="button" id="multi-add" class="ghost small">Create</button>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" data-close>Close</button>
+      </div>
+    </section>
+
+    <section class="tab-panel library" data-panel="skills" hidden>
+      <p class="hint" data-i18n-html="skills-on-demand-hint">Skills that are <b>On</b> are available by name and description. <b>Prefer</b> reminds the AI to consider a skill in each task. Full instructions load only when relevant.</p>
+      <div class="skills-toolbar">
+        <button type="button" data-role="new" class="ghost small">New skill</button>
+        <button type="button" data-role="folder" class="ghost small">Open folder</button>
+      </div>
+      <div data-role="new-row" class="skill-new" hidden>
+        <input data-role="new-name" type="text" placeholder="Name, e.g. Writing tool" spellcheck="false">
+        <button type="button" data-role="new-create" class="primary small">Create</button>
+        <button type="button" data-role="new-cancel" class="ghost small">Cancel</button>
+      </div>
+      <p data-role="message" class="skills-message" hidden></p>
+      <ul data-role="list" class="skills-list"></ul>
+      <div data-role="editor" class="skill-editor" hidden>
+        <div class="skill-editor-head"><b data-role="editor-name"></b><span class="hint">SKILL.md</span></div>
+        <textarea data-role="editor-text" rows="16" spellcheck="false"></textarea>
+        <div class="dialog-actions">
+          <button type="button" data-role="editor-cancel" class="ghost">Back</button>
+          <button type="button" data-role="editor-save" class="primary">Save</button>
+        </div>
+      </div>
+      <div class="dialog-actions" data-role="footer">
+        <button type="button" data-role="close" class="ghost">Close</button>
+      </div>
+    </section>
+    <section class="tab-panel library" data-panel="rules" hidden>
+      <p class="hint" data-i18n-html="rules-hint">Rules with <b>Always</b> are added in full to the system prompt of every new session. Rules that are only <b>On</b> are listed by name, and the agent reads one when a task touches it. Changes apply to sessions started afterwards.</p>
+      <div class="skills-toolbar">
+        <button type="button" data-role="new" class="ghost small">New rule</button>
+        <button type="button" data-role="folder" class="ghost small">Open folder</button>
+      </div>
+      <div data-role="new-row" class="skill-new" hidden>
+        <input data-role="new-name" type="text" placeholder="Name, e.g. Code style" spellcheck="false">
+        <button type="button" data-role="new-create" class="primary small">Create</button>
+        <button type="button" data-role="new-cancel" class="ghost small">Cancel</button>
+      </div>
+      <p data-role="message" class="skills-message" hidden></p>
+      <ul data-role="list" class="skills-list"></ul>
+      <div data-role="editor" class="skill-editor" hidden>
+        <div class="skill-editor-head"><b data-role="editor-name"></b><span class="hint">Markdown</span></div>
+        <textarea data-role="editor-text" rows="16" spellcheck="false"></textarea>
+        <div class="dialog-actions">
+          <button type="button" data-role="editor-cancel" class="ghost">Back</button>
+          <button type="button" data-role="editor-save" class="primary">Save</button>
+        </div>
+      </div>
+      <div class="dialog-actions" data-role="footer">
+        <button type="button" data-role="close" class="ghost">Close</button>
+      </div>
+    </section>
+    <section class="tab-panel plugins-panel" data-panel="plugins" hidden>
+      <p class="hint" data-i18n-html="selected-plugins-hint">Select individual skills and agents for new Model Loom chats in <b id="plugins-folder">this folder</b>. Global plugin settings in Claude Code stay unchanged. Full skill instructions load only when needed. Start a new chat after changing selections.</p>
+      <div id="plugins-list" class="plugins-list"></div>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" data-close>Close</button>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="usage" hidden>
+      <p class="hint">The limits of each AI (Settings → AI → Limits) and how much of its usage limit all its chats spent in the current period, Multi AI work included. A period starts with the first request after the last one ended.</p>
+      <div id="usage-list" class="usage-list"></div>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" data-close>Close</button>
+      </div>
+    </section>
+    <section class="tab-panel licenses-panel" data-panel="licenses" hidden>
+      <div class="license-block">
+        <h3>Model Loom <span id="license-app-version" class="license-version"></span></h3>
+        <p><span>License of Model Loom's own code:</span> <b id="license-app"></b></p>
+        <p id="license-app-unset" class="hint" hidden>Not chosen yet. Before the code goes public, choose a license (MIT or Apache-2.0 are the usual ones), put its text in a LICENSE file and its name in package.json ("license"). Without one, nobody may legally use the published code.</p>
+        <p class="hint">Model Loom is an independent app. It is not made, endorsed or supported by Anthropic.</p>
+      </div>
+      <div class="license-block">
+        <h3>Claude Agent SDK and Claude Code</h3>
+        <p data-i18n-html="license-anthropic">Not open source: © Anthropic PBC. All rights reserved. They are used under Anthropic's terms, not under Model Loom's license: the <a href="https://www.anthropic.com/legal/commercial-terms" target="_blank" rel="noreferrer">Commercial Terms of Service</a> and the <a href="https://code.claude.com/docs/en/legal-and-compliance" target="_blank" rel="noreferrer">legal agreements for Claude Code</a>. Model Loom installs them from npm as Anthropic publishes them and does not change them. Each user signs in with their own Anthropic API key, Claude plan or other provider; Model Loom does not resell or route anyone's usage.</p>
+        <ul id="license-anthropic" class="license-names"></ul>
+      </div>
+      <div class="license-block">
+        <h3>Electron and Chromium <span id="license-electron" class="license-version"></span></h3>
+        <p>The app is built on Electron (MIT), which includes Chromium and its open-source components.</p>
+        <div class="license-buttons">
+          <button type="button" class="ghost small" data-license-file="electron">Electron license</button>
+          <button type="button" class="ghost small" data-license-file="chromium">Chromium licenses</button>
+        </div>
+      </div>
+      <div class="license-block">
+        <h3>Open-source packages</h3>
+        <p id="license-summary" class="hint"></p>
+        <input id="license-search" type="search" placeholder="Find a package" autocomplete="off">
+        <div id="license-list" class="license-list"></div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" data-close>Close</button>
+      </div>
+    </section>
+  </dialog>
+
+  <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="locales/uk.js"></script>
+  <script src="locales/de.js"></script>
+  <script src="locales/es.js"></script>
+  <script src="locales/fr.js"></script>
+  <script src="locales/it.js"></script>
+  <script src="locales/ko.js"></script>
+  <script src="locales/pl.js"></script>
+  <script src="locales/pt.js"></script>
+  <script src="locales/tr.js"></script>
+  <script src="i18n.js"></script>
+  <script src="markdown.js"></script>
+  <script src="app.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>

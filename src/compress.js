@@ -1,0 +1,287 @@
+// Compresses a long chat for an AI with a smaller context window (a local model that cannot take a 1M-token chat).
+// Claude Code's own /compact asks the model to summarize the whole chat in one request, which such a model cannot
+// read. Here the chat is read in parts instead: first cleaned without any AI (thinking dropped, images and long tool
+// output cut), then summarized part by part, each request carrying the summary so far and the next part. The last
+// turns stay word for word. The result goes into a fork of the chat in Claude Code's own compaction format (a
+// compact_boundary line and a summary message), so a resumed chat starts from the summary while the whole history
+// stays in the file and in the window.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+
+// Tokens from characters: code and Cyrillic text run at 2.5–4 characters a token in local tokenizers; 3 errs low.
+export const tokensOf = (chars) => Math.ceil(chars / 3);
+const IMAGE_TOKENS = 1600;
+
+// Parts of the target AI's window: the summary and the verbatim tail together leave about half of it for the work.
+const SUMMARY_SHARE = 0.15;
+const TAIL_SHARE = 0.25;
+const SUMMARY_MAX = 16000;         // tokens: a longer summary only repeats itself
+const PROMPT_TOKENS = 1200;        // the instructions of each request
+const MARGIN = 0.85;               // the token estimate is rough
+
+// What a cleaned message may keep, in characters.
+const TEXT_MAX = 6000;
+const TOOL_INPUT_MAX = 1200;
+const TOOL_RESULT_MAX = 1500;
+
+export function readChat(file) {
+  const entries = [];
+  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try { entries.push(JSON.parse(line)); } catch { /* a line cut by a crash */ }
+  }
+  return entries;
+}
+
+// The messages a resumed chat would send, oldest first: from the newest message back along parentUuid to the last
+// compaction. A boundary that keeps messages word for word (preservedMessages) hangs them under its summary, as
+// Claude Code does when it loads the chat.
+export function activeChain(entries) {
+  const byUuid = new Map();
+  for (const entry of entries) if (entry.uuid) byUuid.set(entry.uuid, entry);
+  const parent = new Map([...byUuid.values()].map((e) => [e.uuid, e.parentUuid || null]));
+  for (const entry of entries) {
+    const kept = entry.type === 'system' && entry.subtype === 'compact_boundary' && entry.compactMetadata?.preservedMessages;
+    if (!kept?.uuids?.length || kept.uuids.some((id) => !byUuid.has(id))) continue;
+    let previous = kept.anchorUuid;
+    for (const id of kept.uuids) {
+      parent.set(id, previous);
+      previous = id;
+    }
+  }
+  const leaf = [...entries].reverse().find((e) => e.uuid && !e.isSidechain && (e.type === 'user' || e.type === 'assistant'));
+  const chain = [];
+  const seen = new Set();
+  for (let entry = leaf; entry && !seen.has(entry.uuid); entry = byUuid.get(parent.get(entry.uuid))) {
+    seen.add(entry.uuid);
+    chain.unshift(entry);
+    if (entry.type === 'system' && entry.subtype === 'compact_boundary') break;
+  }
+  return chain;
+}
+
+const blocksOf = (entry) => {
+  const content = entry.message?.content;
+  if (typeof content === 'string') return [{ type: 'text', text: content }];
+  return Array.isArray(content) ? content : [];
+};
+
+// A prompt the user wrote (not a tool result, a reminder or an earlier summary): where a kept tail may start.
+const isPrompt = (entry) => entry.type === 'user' && !entry.isMeta && !entry.isCompactSummary
+  && blocksOf(entry).some((b) => b.type === 'text' && b.text.trim() && !b.text.startsWith('<'))
+  && !blocksOf(entry).some((b) => b.type === 'tool_result');
+
+// The tokens a message takes as it is, for the verbatim tail.
+function rawTokens(entry) {
+  let chars = 0;
+  let images = 0;
+  for (const block of blocksOf(entry)) {
+    if (block.type === 'image') images++;
+    else if (block.type === 'tool_result' && Array.isArray(block.content)) {
+      for (const part of block.content) {
+        if (part.type === 'image') images++;
+        else chars += JSON.stringify(part).length;
+      }
+    } else chars += JSON.stringify(block).length;
+  }
+  return tokensOf(chars) + images * IMAGE_TOKENS;
+}
+
+const cut = (text, max) => {
+  if (text.length <= max) return text;
+  const head = Math.round(max * 0.65);
+  const tail = max - head;
+  const lines = text.slice(head, text.length - tail).split('\n').length;
+  return `${text.slice(0, head)}\n[… ${lines} lines cut …]\n${text.slice(text.length - tail)}`;
+};
+const resultText = (content) => (typeof content === 'string' ? content
+  : (content || []).map((p) => (p.type === 'text' ? p.text : p.type === 'image' ? '[image]' : '')).join('\n'));
+// Long strings in a tool call (a file written whole, an edit's old and new text) are cut; paths and commands stay.
+const toolInput = (input) => cut(JSON.stringify(input, (key, value) => (typeof value === 'string' && value.length > 400 ? cut(value, 400) : value)), TOOL_INPUT_MAX);
+
+// One message as plain text for the summarizing model, without thinking, images and most of the tool output.
+export function cleanMessage(entry) {
+  if (entry.isMeta || (entry.type !== 'user' && entry.type !== 'assistant')) return '';
+  const parts = [];
+  for (const block of blocksOf(entry)) {
+    if (block.type === 'text') {
+      const text = block.text.trim();
+      if (!text || (entry.type === 'user' && /^<(system-reminder|local-command|command-)/.test(text) && !text.startsWith('<command-name>'))) continue;
+      parts.push(cut(text, TEXT_MAX));
+    } else if (block.type === 'image') parts.push('[image]');
+    else if (block.type === 'tool_use') parts.push(`[tool call ${block.name}] ${toolInput(block.input)}`);
+    else if (block.type === 'tool_result') parts.push(`[tool result${block.is_error ? ', error' : ''}] ${cut(resultText(block.content).trim(), TOOL_RESULT_MAX)}`);
+  }
+  if (!parts.length) return '';
+  const who = entry.isCompactSummary ? 'earlier summary' : entry.type === 'user' ? (parts[0].startsWith('[tool result') ? 'tool' : 'user') : 'assistant';
+  return `### ${who}\n${parts.join('\n')}`;
+}
+
+// What the chat did with files and tools, collected from the calls themselves so the summary cannot lose them.
+export function facts(chain) {
+  const edited = new Set();
+  const read = new Set();
+  const tools = new Set();
+  for (const entry of chain) {
+    for (const block of blocksOf(entry)) {
+      if (block.type !== 'tool_use') continue;
+      tools.add(block.name);
+      const file = block.input?.file_path || block.input?.notebook_path;
+      if (!file) continue;
+      if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(block.name)) edited.add(file);
+      else if (block.name === 'Read') read.add(file);
+    }
+  }
+  for (const file of edited) read.delete(file);
+  return { edited: [...edited], read: [...read].slice(-30), tools: [...tools].sort() };
+}
+
+// The budgets, in tokens, for a target window (where the chat goes on) and a compressor window (who summarizes).
+export function budgets(targetWindow, compressorWindow = targetWindow) {
+  const summary = Math.min(SUMMARY_MAX, Math.round(targetWindow * SUMMARY_SHARE));
+  const tail = Math.round(targetWindow * TAIL_SHARE);
+  const output = Math.round(summary * 1.3);
+  const chunk = Math.floor(compressorWindow * MARGIN - summary - output - PROMPT_TOKENS);
+  return { summary, tail, output, chunk };
+}
+
+// The kept tail: the newest turns that fit, starting at a prompt so no tool call is split from its result.
+export function splitTail(chain, tailBudget) {
+  let used = 0;
+  let start = chain.length;
+  for (let i = chain.length - 1; i >= 0; i--) {
+    used += rawTokens(chain[i]);
+    if (used > tailBudget) break;
+    if (isPrompt(chain[i])) start = i;
+  }
+  return { head: chain.slice(0, start), tail: chain.slice(start).filter((e) => e.type !== 'system') };
+}
+
+// Cleaned messages in parts of at most `budget` tokens; a message larger than that is split by lines.
+export function chunks(texts, budget) {
+  const maxChars = budget * 3;
+  const out = [];
+  let current = '';
+  const flush = () => {
+    if (current) out.push(current);
+    current = '';
+  };
+  for (const text of texts) {
+    if (current.length + text.length + 2 <= maxChars) {
+      current += `${current ? '\n\n' : ''}${text}`;
+      continue;
+    }
+    flush();
+    for (let i = 0; i < text.length; i += maxChars) {
+      const piece = text.slice(i, i + maxChars);
+      if (piece.length === maxChars) out.push(piece);
+      else current = piece;
+    }
+  }
+  flush();
+  return out;
+}
+
+const SYSTEM = `You compress the history of a long coding session between a user and an AI coding agent, so the agent can go on with the work in a smaller context window.
+You get the summary written so far and the next part of the conversation. Answer with the whole updated summary and nothing else: no preface, no closing remarks.
+Keep what the agent needs to continue: the user's requests and intent in their own words (quote short ones, keep their language), decisions and the reasons for them, the user's corrections and preferences, files and functions that were changed and how, errors met and how they were fixed, commands that matter, what is done and verified, what is not, and the task in progress.
+Drop what is no longer true or needed: superseded plans, dead ends that taught nothing, file contents that can be read again. Be specific: paths, names, numbers. Do not invent anything.`;
+
+const TEMPLATE = `Use these sections (Markdown headings):
+1. Primary request and intent
+2. Key decisions and constraints
+3. Files and code (path: what changed and why)
+4. Errors and fixes
+5. User messages (every user request and correction, in order, short)
+6. Done and verified / not done
+7. Current work (what was happening at the end of the part, in detail)
+8. Next step`;
+
+function prompt(summary, part, index, total, maxTokens) {
+  return `${summary ? `<summary-so-far>\n${summary}\n</summary-so-far>\n\n` : ''}<conversation-part number="${index + 1}" of="${total}">\n${part}\n</conversation-part>\n\n${TEMPLATE}\n\nWrite the updated summary of everything up to the end of this part, at most about ${Math.round(maxTokens * 0.75)} words.`;
+}
+
+// Strips a reasoning model's thinking from its answer.
+const answerText = (text) => text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/^[\s\S]*<\/think>/, '').trim();
+
+// Summarizes `chain` with `ask({ system, prompt, maxTokens, signal })` → text. onProgress({ step, total }).
+export async function summarize(chain, { targetWindow, compressorWindow, ask, onProgress, signal }) {
+  const plan = budgets(targetWindow, compressorWindow);
+  if (plan.chunk < 2000) throw new Error('The compressing AI\'s context window is too small for this target.');
+  const { head, tail } = splitTail(chain, plan.tail);
+  const texts = head.map(cleanMessage).filter(Boolean);
+  const parts = chunks(texts, plan.chunk);
+  let summary = '';
+  for (let i = 0; i < parts.length; i++) {
+    signal?.throwIfAborted();
+    onProgress?.({ step: i + 1, total: parts.length });
+    const answer = answerText(await ask({ system: SYSTEM, prompt: prompt(summary, parts[i], i, parts.length, plan.summary), maxTokens: plan.output, signal }));
+    if (!answer) throw new Error(`The AI gave an empty summary for part ${i + 1} of ${parts.length}.`);
+    summary = answer;
+  }
+  return { summary, head, tail, parts: parts.length, headTokens: tokensOf(texts.join('\n\n').length) };
+}
+
+// The summary message as Claude Code writes it after its own compaction.
+export function summaryMessage({ summary, facts: f, transcript, keptTail }) {
+  const lines = [
+    'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.',
+    '',
+  ];
+  if (f.tools.length) lines.push(`<tools-used-before-summary>${f.tools.join(', ')}</tools-used-before-summary>`);
+  lines.push('Summary:', summary || '(The earlier part of the conversation had nothing to summarize.)');
+  if (f.edited.length) lines.push('', `Files edited before the summary: ${f.edited.join(', ')}`);
+  if (f.read.length) lines.push(`Files read before the summary: ${f.read.join(', ')}`);
+  lines.push(
+    '',
+    `If you need specific details from before compaction (like exact code snippets, error messages, or content you generated), read the full transcript at: ${transcript}`,
+    'Continue the conversation from where it left off without asking the user any further questions. Resume directly — do not acknowledge the summary, do not recap what was happening, do not preface with "I\'ll continue" or similar. Pick up the last task as if the break never happened.',
+  );
+  if (keptTail) lines.push('', 'The messages after this summary are the most recent messages from before compaction, kept verbatim. The summary was written without seeing them, so something it says has not happened yet may already have happened in them.');
+  return lines.join('\n');
+}
+
+// Appends the compaction to a chat file: a boundary, the summary, and the tail hung under the summary.
+export function appendCompaction(file, { chain, tail, text, preTokens, postTokens, durationMs }) {
+  const last = chain[chain.length - 1];
+  const common = {
+    isSidechain: false, userType: last.userType || 'external', entrypoint: last.entrypoint, cwd: last.cwd,
+    sessionId: last.sessionId, version: last.version, gitBranch: last.gitBranch,
+  };
+  const boundaryId = crypto.randomUUID();
+  const summaryId = crypto.randomUUID();
+  const now = Date.now();
+  const kept = tail.map((e) => e.uuid);
+  const boundary = {
+    parentUuid: null, logicalParentUuid: last.uuid, ...common, type: 'system', subtype: 'compact_boundary',
+    content: 'Conversation compacted', level: 'info',
+    compactMetadata: {
+      trigger: 'manual', preTokens, postTokens, cumulativeDroppedTokens: Math.max(0, preTokens - postTokens), durationMs,
+      ...(kept.length && {
+        preservedSegment: { headUuid: kept[0], anchorUuid: summaryId, tailUuid: kept[kept.length - 1] },
+        preservedMessages: { anchorUuid: summaryId, uuids: kept, allUuids: kept },
+      }),
+    },
+    uuid: boundaryId, timestamp: new Date(now).toISOString(),
+  };
+  const summary = {
+    parentUuid: boundaryId, ...common, type: 'user', isVisibleInTranscriptOnly: true, isCompactSummary: true,
+    message: { role: 'user', content: text }, uuid: summaryId, timestamp: new Date(now + 1).toISOString(),
+  };
+  fs.appendFileSync(file, `${JSON.stringify(boundary)}\n${JSON.stringify(summary)}\n`);
+  return { boundaryId, summaryId };
+}
+
+// The whole compression of one chat file (a fork made for it). Returns the token counts before and after.
+export async function compressFile(file, { transcript, targetWindow, compressorWindow, ask, onProgress, signal }) {
+  const started = Date.now();
+  const chain = activeChain(readChat(file));
+  if (!chain.length) throw new Error('The chat has no messages.');
+  const preTokens = chain.reduce((sum, e) => sum + rawTokens(e), 0);
+  const { summary, head, tail, parts } = await summarize(chain, { targetWindow, compressorWindow, ask, onProgress, signal });
+  signal?.throwIfAborted();
+  const text = summaryMessage({ summary, facts: facts(head), transcript, keptTail: tail.length > 0 });
+  const postTokens = tokensOf(text.length) + tail.reduce((sum, e) => sum + rawTokens(e), 0);
+  appendCompaction(file, { chain, tail, text, preTokens, postTokens, durationMs: Date.now() - started });
+  return { preTokens, postTokens, parts, keptMessages: tail.length };
+}
