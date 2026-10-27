@@ -565,20 +565,27 @@ const providerCall = (work) => (_event, args = {}) => {
     return { error: error.message };
   }
 };
-// Saved even when the server says the model will not chat (it may be down, or the list incomplete); the card
-// shows why it will not work.
-ipcMain.handle('providers:save', async (_event, provider) => {
+// Saving only validates and persists local settings; a slow/offline server must not hold the editor open.
+ipcMain.handle('providers:save', (_event, provider) => {
   try {
     const result = upsertProvider(settings, provider);
     settings = saveSettings(result.settings);
-    const saved = providerById(settings, result.id);
-    // A speech, video or image model is fine (for its Multi AI role): a note, not a warning.
-    const kind = saved?.format === 'openai' ? await mediaKind(saved).catch(() => null) : null;
-    if (kind) return { settings, id: result.id, note: `A ${{ speech: 'speech (text to speech)', transcription: 'speech recognition', video: 'video', image: 'image' }[kind] || 'media'} model: give it that role in a Multi AI team, together with a text model for Planning. Saved.` };
-    const warning = saved?.format === 'openai' ? await chatModelProblem(saved).catch(() => null) : null;
-    return { settings, id: result.id, warning };
+    return { settings, id: result.id };
   } catch (error) {
     return { error: error.message };
+  }
+});
+// The renderer asks for optional model advice after confirming the save and closing the editor.
+ipcMain.handle('providers:check-model', async (_event, { id }) => {
+  const saved = settings.providers.find((p) => p.id === id);
+  if (saved?.format !== 'openai') return {};
+  try {
+    // A speech, video or image model is fine (for its Multi AI role): a note, not a warning.
+    const kind = await mediaKind(saved);
+    if (kind) return { note: `A ${{ speech: 'speech (text to speech)', transcription: 'speech recognition', video: 'video', image: 'image' }[kind] || 'media'} model: give it that role in a Multi AI team, together with a text model for Planning. Saved.` };
+    return { warning: await chatModelProblem(saved) };
+  } catch {
+    return {}; // Unavailable diagnostics do not turn a successful save into an error.
   }
 });
 ipcMain.handle('providers:remove', providerCall(({ id }) => {

@@ -3893,11 +3893,8 @@
       showServer();
       renderAiList();
       renderAiSelect();
-      // Saved: the card closes. A note (a speech or video model, fine for its Multi AI role) or a warning (a model
-      // that will not chat) comes instead of "Saved", as a longer notice, grey or red.
-      if (result.note) showToast(window.i18n.t(result.note), { kind: 'note', ms: 9000 });
-      else if (result.warning) showToast(`${window.i18n.t(`Saved ${values.name}`)}. ${window.i18n.t(result.warning)}`, { kind: 'warning', ms: 10000 });
-      else showToast(`Saved ${values.name}`);
+      showToast(`Saved ${values.name}`);
+      checkSavedProvider(result.id);
     };
     card.querySelector('[data-role="remove"]').onclick = async () => {
       if (!provider.id) return editor ? $('ai-editor').close() : card.remove();
@@ -3913,6 +3910,18 @@
       renderAiSelect();
     };
     return card;
+  }
+
+  function checkSavedProvider(id) {
+    const saved = state.settings.providers.find((p) => p.id === id);
+    if (saved?.format !== 'openai') return;
+    // Do not await remote model discovery in Save. Ignore its answer if the AI was changed or removed.
+    window.desk.checkProviderModel(id).then((result) => {
+      const current = state.settings.providers.find((p) => p.id === id);
+      if (!current || ['format', 'baseUrl', 'model', 'apiKey'].some((key) => current[key] !== saved[key])) return;
+      if (result.note) showToast(window.i18n.t(result.note), { kind: 'note', ms: 9000 });
+      else if (result.warning) showToast(`${current.name}: ${window.i18n.t(result.warning)}`, { kind: 'warning', ms: 10000 });
+    }).catch(() => {});
   }
 
   function openAiEditor(provider = {}) {

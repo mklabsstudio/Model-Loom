@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld('desk', {
   warmServer: (cwd, provider) => ipcRenderer.invoke('server:warm', { cwd, provider }),
   loginItem: (on) => ipcRenderer.invoke('app:login-item', { on }),
   saveProvider: (provider) => ipcRenderer.invoke('providers:save', provider),
+  checkProviderModel: (id) => ipcRenderer.invoke('providers:check-model', { id }),
   usage: {
     status: () => ipcRenderer.invoke('usage:status'),
     reported: () => ipcRenderer.invoke('usage:reported'),
