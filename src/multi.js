@@ -478,6 +478,7 @@ export class MultiTeam {
           ...(claudeExecutable ? { pathToClaudeCodeExecutable: claudeExecutable } : {}),
           model: model || undefined,
           permissionMode: this.session?.permissionMode || 'default',
+          allowDangerouslySkipPermissions: true,
           resume: this.memberSessions.get(member.provider),
           settingSources: this.settingSources,
           ...(plugins || this.plugins ? { plugins: plugins || this.plugins } : {}),

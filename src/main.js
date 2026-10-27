@@ -837,7 +837,11 @@ ipcMain.handle('session:send', (_event, { id, text, attachments }) => {
   return session?.send(text, attachments);
 });
 ipcMain.handle('session:interrupt', (_event, { id }) => sessions.get(id)?.interrupt());
-ipcMain.handle('session:mode', (_event, { id, mode }) => sessions.get(id)?.setPermissionMode(mode));
+ipcMain.handle('session:mode', (_event, { id, mode }) => {
+  const session = sessions.get(id);
+  if (!session) throw new Error('The chat is not running.');
+  return session.setPermissionMode(mode);
+});
 ipcMain.handle('session:thinking', (_event, { id, level }) => sessions.get(id)?.setThinking(level));
 ipcMain.handle('settings:thinking', (_event, { level }) => {
   settings = saveSettings({ ...settings, thinking: level });

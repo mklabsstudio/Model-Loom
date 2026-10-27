@@ -3316,12 +3316,21 @@
     clearPending(session);
     window.desk.interrupt(session.id);
   };
-  $('mode-select').onchange = (event) => {
+  $('mode-select').onchange = async (event) => {
     const mode = event.target.value;
     const session = active();
     if (session) {
-      session.mode = mode;
-      window.desk.setMode(session.id, mode);
+      const select = event.target;
+      select.disabled = true;
+      try {
+        await window.desk.setMode(session.id, mode);
+        session.mode = mode;
+      } catch (error) {
+        showToast(`Could not change permission mode: ${error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`);
+      } finally {
+        select.disabled = false;
+        select.value = active()?.mode || state.draft.mode;
+      }
     } else {
       state.draft.mode = mode;
     }

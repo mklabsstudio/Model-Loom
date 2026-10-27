@@ -1,7 +1,7 @@
 {
   "name": "model-loom",
   "productName": "Model Loom",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Desktop workspace for AI agents: local and online models in one team, with images, video and audio",
   "license": "MIT",
   "private": true,
@@ -40,7 +40,9 @@
     ],
     "afterPack": "scripts/macos-after-pack.mjs",
     "mac": {
-      "files": ["!node_modules/@anthropic-ai/claude-agent-sdk-win32-*/**"],
+      "files": [
+        "!node_modules/@anthropic-ai/claude-agent-sdk-win32-*/**"
+      ],
       "target": [
         {
           "target": "dir",
@@ -57,7 +59,9 @@
       "icon": "build/icon.icon"
     },
     "win": {
-      "files": ["!node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**"],
+      "files": [
+        "!node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**"
+      ],
       "target": [
         {
           "target": "nsis",

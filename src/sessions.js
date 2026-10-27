@@ -338,6 +338,7 @@ export class AgentSession {
     this.id = id;
     this.cwd = cwd;
     this.emit = emit;
+    this.permissionMode = permissionMode || 'default';
     this.sdkSessionId = resume || null;
     this.pendingPermissions = new Map();
     this.pendingQuestions = new Map();
@@ -382,7 +383,9 @@ export class AgentSession {
         env: sdkToolEnv(env),
         ...(claudeExecutable ? { pathToClaudeCodeExecutable: claudeExecutable } : {}),
         model: model || undefined,
-        permissionMode,
+        permissionMode: this.permissionMode,
+        // Make the composer mode available for a later switch without selecting it at launch.
+        allowDangerouslySkipPermissions: true,
         ...(THINKING[thinking] ? { effort: THINKING[thinking].effort, thinking: { type: 'enabled', budgetTokens: THINKING[thinking].budget } } : {}),
         resume: resume || undefined,
         includePartialMessages: true,
@@ -465,8 +468,8 @@ export class AgentSession {
   }
 
   async setPermissionMode(mode) {
-    this.permissionMode = mode;
     await this.query.setPermissionMode(mode);
+    this.permissionMode = mode;
   }
 
   async setThinking(level) {
