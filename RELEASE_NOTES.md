@@ -1,30 +1,30 @@
-# Model Loom 0.1.3
+# Model Loom 0.1.4
 
-This release improves media previews on macOS and Windows and fixes revealing media files in Windows File Explorer.
+Collapsed thinking and tool calls now use a compact text layout on macOS and Windows.
 
-## Added
+## Changed
 
-- **Keyboard image navigation:** use Left Arrow and Right Arrow to switch between images in a chat, attached images, or images in the current Files folder. Repeated images are deduplicated, and navigation stops at the first and last image.
-- **Context menus in previews:** right-click images, videos, and audio in an open preview or the Files panel to open the file, add it to the chat, or reveal it in Finder / File Explorer. Images also support Copy image and Save a copy.
+- Replaced wide, bordered tool cards in their collapsed state with small, muted text rows that fit their contents.
+- Reduced spacing and used the interface font for collapsed tool names and arguments.
+- Added a small disclosure arrow after the text; it rotates when the details are expanded.
+- Removed the green status dot from completed, collapsed tool calls. Running and failed calls retain visible status indicators.
+- Long tool names and arguments are truncated to keep narrow chat windows from overflowing.
+- Added visible keyboard-focus outlines to thinking and tool summaries.
 
-## Fixed
-
-- **Show in File Explorer on Windows:** corrected path handling for mixed forward/back slashes, trailing separators, drive roots, UNC paths, and filenames containing spaces or Unicode characters.
-- **Preview keyboard and focus behavior:** Escape closes an open context menu before closing the preview. Adding media to the chat returns focus to the composer, and closing an image gallery restores the original focus.
-- **Fast image switching in the Files panel:** an older preview request can no longer replace a newer image after rapid keyboard navigation.
-- Arrow-key navigation respects text fields, modifier keys, and open context menus.
+Expanded tool cards continue to show their full inputs and results.
 
 ## Validation
 
-- All 50 automated tests pass on Windows.
-- Packaged Electron preview checks pass on macOS and Windows, covering media context menus, image navigation, boundary handling, focus restoration, and rapid switching.
+- Checked light and dark themes and a narrow window in Electron.
+- Verified compact row dimensions, running/error indicators, and expanding and collapsing details.
+- Checked that both platform packages contain the updated stylesheet and required native binaries.
 
 ## Downloads
 
-- **Windows 10/11 x64:** `Model-Loom-Setup-0.1.3.exe`
-- **macOS Apple Silicon:** `Model-Loom-0.1.3-mac-arm64.zip` — unzip and move Model Loom.app to Applications.
+- **Windows 10/11 x64:** `Model-Loom-Setup-0.1.4.exe`
+- **macOS Apple Silicon:** `Model-Loom-0.1.4-mac-arm64.zip` — unzip and move Model Loom.app to Applications.
 - `SHA256SUMS.txt` contains the download checksums.
 
 The Windows installer is unsigned. The macOS app is signed with a development certificate and is not notarized.
 
-Source code is available from the `v0.1.3` tag on the `public` branch.
+Source code is available from the `v0.1.4` tag on the `public` branch.

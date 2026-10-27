@@ -396,7 +396,22 @@ details { margin: 6px 0; }
 details > summary { cursor: pointer; list-style: none; user-select: none; }
 details > summary::-webkit-details-marker { display: none; }
 
-.thinking > summary { color: var(--muted); font-size: 13px; display: inline-flex; align-items: center; gap: 8px; }
+.thinking { margin: 3px 0; }
+.thinking > summary { color: var(--muted); font-size: 12.5px; line-height: 20px; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 0; }
+.thinking > summary:hover, .tool:not([open]) > summary:hover { color: var(--text); }
+.thinking > summary::after, .tool > summary::after {
+  content: '';
+  width: 0;
+  height: 0;
+  margin-left: 2px;
+  border-left: 4px solid currentColor;
+  border-top: 3px solid transparent;
+  border-bottom: 3px solid transparent;
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+.thinking[open] > summary::after, .tool[open] > summary::after { transform: rotate(90deg); }
+.thinking > summary:focus-visible, .tool > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
 .thinking-body {
   white-space: pre-wrap;
   color: var(--muted);
@@ -412,6 +427,14 @@ details > summary::-webkit-details-marker { display: none; }
 
 .tool { border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface); }
 .tool > summary { display: flex; align-items: center; gap: 9px; padding: 7px 12px; font-size: 13px; white-space: nowrap; overflow: hidden; }
+.tool:not([open]) { width: fit-content; max-width: 100%; margin: 3px 0; border: none; border-radius: 0; background: transparent; }
+.tool:not([open]) > summary { gap: 6px; max-width: 100%; padding: 2px 0; color: var(--muted); font-size: 12.5px; line-height: 20px; }
+.tool:not([open]) .tool-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: inherit; }
+.tool:not([open]) .tool-arg { min-width: 0; max-width: 44ch; font: inherit; color: var(--faint); }
+.tool:not([open]) .tool-lines { margin-left: 2px; padding-left: 0; font-size: 11.5px; }
+.tool:not([open]) .tool-state { width: 5px; height: 5px; }
+.tool.done:not([open]) .tool-state { display: none; }
+.tool.failed:not([open]) > summary { color: var(--bad); }
 .tool-state { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex-shrink: 0; }
 .tool.running .tool-state { background: var(--accent); animation: pulse 1.2s infinite; }
 .tool.done .tool-state { background: var(--ok); }
