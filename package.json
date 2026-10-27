@@ -1,7 +1,7 @@
 {
   "name": "model-loom",
   "productName": "Model Loom",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "description": "Desktop workspace for AI agents: local and online models in one team, with images, video and audio",
   "license": "MIT",
   "private": true,
@@ -14,6 +14,7 @@
     "test:context": "node --test tests/context.test.mjs",
     "test:images": "node --experimental-test-module-mocks --test tests/image-tools.test.mjs",
     "test:profiles": "node --experimental-test-module-mocks --test tests/tool-profile.test.mjs",
+    "test:files": "node --test tests/file-paths.test.mjs tests/media-context-menu.test.mjs",
     "postinstall": "node scripts/macos-dev-app.mjs",
     "app": "open \"$PWD/node_modules/electron/dist/Electron.app\" --args \"$PWD\"",
     "dist": "node scripts/licenses.mjs && electron-builder --mac --arm64",

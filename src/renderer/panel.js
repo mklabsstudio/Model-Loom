@@ -399,6 +399,7 @@
     if (!root) return $('files-list').replaceChildren();
     const entries = await window.desk.files.list(root, panel.filesAt);
     if (entries.error) return $('files-list').replaceChildren(el('li', 'dim', escapeHtml(entries.error)));
+    panel.imageFiles = entries.filter(entry => !entry.folder && /\.(png|jpe?g|gif|webp)$/i.test(entry.name)).map(entry => entry.path);
     $('files-list').replaceChildren(...entries.map((entry) => {
       const row = el('li', entry.folder ? 'folder' : '', `<span class="row-icon">${entry.folder ? '▸' : fileIcon(entry.name)}</span><span class="file-name">${escapeHtml(entry.name)}</span>`);
       row.onclick = () => (entry.folder ? enterFolder(entry.path) : previewFile(entry.path));
@@ -408,6 +409,8 @@
   }
 
   function enterFolder(relative) {
+    panel.previewRequest = (panel.previewRequest || 0) + 1;
+    panel.previewImage = '';
     panel.filesAt = relative;
     $('files-preview').hidden = true;
     renderFiles();
@@ -417,7 +420,10 @@
 
   async function previewFile(relative) {
     const root = folder();
+    const request = panel.previewRequest = (panel.previewRequest || 0) + 1;
+    panel.previewImage = panel.imageFiles?.includes(relative) ? relative : '';
     const preview = await window.desk.files.preview(root, relative);
+    if (request !== panel.previewRequest) return;
     const box = $('files-preview');
     box.hidden = false;
     const head = el('div', 'preview-head', `<b>${escapeHtml(relative.split('/').pop())}</b>`);
@@ -430,12 +436,30 @@
     head.append(open, close);
     let body;
     const media = /\.(mp4|webm|mov|m4v|mp3|wav|flac|ogg|opus|m4a|aac)$/i.test(relative) ? await window.desk.files.media(root, relative).catch(() => null) : null;
+    if (request !== panel.previewRequest) return;
     if (media) body = Object.assign(el(media.kind, `media-player ${media.kind}`), { src: media.url, controls: true });
     else if (preview.kind === 'text') body = el('pre', 'preview-text', escapeHtml(preview.text));
     else if (preview.kind === 'image') body = Object.assign(el('img', 'preview-image'), { src: `data:${preview.mediaType};base64,${preview.data}` });
     else body = el('div', 'dim', preview.kind === 'too-big' ? 'Too large to preview — use Open.' : preview.kind === 'binary' ? 'Binary file — use Open.' : escapeHtml(preview.error || ''));
+    if (media || preview.kind === 'image') body.dataset.path = `${root}/${relative}`;
     box.replaceChildren(head, body);
+    if (preview.kind === 'image' && !media) {
+      box.tabIndex = -1;
+      box.focus();
+    } else panel.previewImage = '';
   }
+
+  $('files-preview').addEventListener('keydown', event => {
+    if (!$('menu').hidden || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+    if (event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    const step = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+    const index = panel.imageFiles?.indexOf(panel.previewImage) ?? -1;
+    if (!step || index < 0 || !$('files-preview').querySelector('img')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const next = panel.imageFiles[index + step];
+    if (next) previewFile(next);
+  });
 
   // From Outputs: absolute path → path inside the session folder.
   function openInFiles(file) {

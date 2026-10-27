@@ -97,8 +97,11 @@ export async function gitDiff(cwd, file, base = '') {
 
 // The file panel: one directory level at a time, paths always inside the session folder.
 function inside(root, relative) {
+  // Renderer paths can mix Windows separators with project-relative forward slashes.
+  root = path.resolve(root);
   const full = path.resolve(root, relative || '.');
-  if (full !== root && !full.startsWith(root + path.sep)) throw new Error('Path outside the session folder');
+  const fromRoot = path.relative(root, full);
+  if (fromRoot === '..' || fromRoot.startsWith('..' + path.sep) || path.isAbsolute(fromRoot)) throw new Error('Path outside the session folder');
   return full;
 }
 

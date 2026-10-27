@@ -1698,7 +1698,10 @@
         img.src = `data:${preview.mediaType};base64,${preview.data}`;
         img.title = file;
         img.dataset.path = `${session.cwd}/${file.replace(/^\.\//, '')}`;
-        img.onclick = () => showAttachment({ kind: 'image', name: file, path: img.dataset.path, mediaType: preview.mediaType, data: preview.data });
+        img.onclick = () => {
+          const item = { kind: 'image', name: file, path: img.dataset.path, mediaType: preview.mediaType, data: preview.data };
+          showAttachment(item, imageGallery(img, item));
+        };
       });
     }
   }
@@ -1717,6 +1720,7 @@
     if (!media) projectMedia.delete(key);
     if (!media) return el('span', 'md-image-missing', escapeHtml(`[file not found: ${file}]`));
     const player = Object.assign(el(media.kind === 'video' ? 'video' : 'audio', `media-player ${media.kind}`), { src: media.url, controls: true, preload: 'metadata' });
+    player.dataset.path = `${session.cwd}/${file.replace(/^\.\//, '')}`;
     player.title = file;
     const figure = el('figure', `generated-media ${media.kind}`);
     const caption = el('figcaption', '', escapeHtml(file));
@@ -1766,7 +1770,7 @@
       const figure = el('figure', 'generated-image');
       const img = Object.assign(el('img'), { src: `data:${preview.mediaType};base64,${preview.data}`, alt: file });
       img.dataset.path = item.path;
-      figure.onclick = () => showAttachment(item);
+      figure.onclick = () => showAttachment(item, imageGallery(img, item));
       figure.title = `${file}\nClick to view`;
       figure.append(img, el('figcaption', '', escapeHtml(file)));
       strip.append(figure);
@@ -2958,17 +2962,22 @@
 
   function attachmentChip(item, onRemove) {
     const chip = el('div', `attachment ${item.kind}`);
-    if (item.kind === 'image') chip.append(Object.assign(el('img'), { src: `data:${item.mediaType};base64,${item.data}`, alt: item.name }));
+    if (item.kind === 'image') {
+      const image = Object.assign(el('img'), { src: `data:${item.mediaType};base64,${item.data}`, alt: item.name });
+      image.dataset.path = item.path || '';
+      chip.append(image);
+    }
     else chip.append(el('span', 'attachment-icon', item.kind === 'skill' ? '✦' : item.kind === 'folder' ? '▣' : '▤'));
     chip.append(el('span', 'attachment-name', escapeHtml(item.name)));
     chip.title = item.kind === 'skill' ? `Skill: ${item.name}${item.description ? `\n${item.description}` : ''}` : `${item.path || item.name}\nClick to preview`;
     chip.tabIndex = 0;
     chip.setAttribute('role', 'button');
-    chip.onclick = () => showAttachment(item);
+    const preview = () => showAttachment(item, item.kind === 'image' ? imageGallery(chip, item) : [item]);
+    chip.onclick = preview;
     chip.onkeydown = (event) => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
-        showAttachment(item);
+        preview();
       }
     };
     if (onRemove) {
@@ -2987,36 +2996,70 @@
   // A preview of an attachment over the chat (not the side panel: its browser is a native view that
   // would draw over it). Images carry their data; a file is read as text when it is text.
   let viewerReturn = null;
-  // Right click on an image in a chat: open it, add it to the message being written, copy it, show its file in
-  // Finder / File Explorer (an image of the project), or save a copy elsewhere.
+  let viewerImages = [];
+  let viewerImageIndex = -1;
+  function attachmentLocation(file) {
+    if (!file) return null;
+    const windows = navigator.userAgent.includes('Windows');
+    const slash = windows ? Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) : file.lastIndexOf('/');
+    if (slash < 0) return null;
+    // Keep the separator: C:\\image.png must keep C:\\ as its root, not drive-relative C:.
+    return [file.slice(0, slash + 1), file.slice(slash + 1) || '.'];
+  }
+  function imageGallery(origin, selected) {
+    const scope = origin.closest('.session-view, #attachments, #messages');
+    const key = item => item.path || `${item.mediaType}:${item.data}`;
+    const images = new Map();
+    for (const img of scope?.querySelectorAll?.('img') || []) {
+      const [, mediaType, data] = /^data:([^;,]+);base64,(.*)$/.exec(img.src) || [];
+      if (!data) continue;
+      const item = { kind: 'image', name: img.alt || 'image.png', path: img.dataset.path || undefined, mediaType, data };
+      images.set(key(item), item);
+    }
+    images.set(key(selected), selected);
+    return [...images.values()];
+  }
+  // Right click on an image, video or audio in a chat or preview. Images also support copying and saving.
   document.addEventListener('contextmenu', (event) => {
-    const img = event.target.closest?.('img');
-    if (!img || !img.closest('#messages') || !img.src.startsWith('data:')) return;
-    const [, mediaType, data] = /^data:([^;,]+);base64,(.*)$/.exec(img.src) || [];
-    if (!data) return;
+    const media = event.target.closest?.('img, video, audio');
+    if (!media || !media.closest('#messages, #viewer-body, #files-preview')) return;
+    const image = media.tagName === 'IMG';
+    const [, mediaType, data] = image ? /^data:([^;,]+);base64,(.*)$/.exec(media.src) || [] : [];
+    if (image && !data) return;
+    const viewer = media.closest('#viewer-body');
+    const preview = viewer || media.closest('#files-preview');
+    const file = media.dataset.path || viewer?.dataset.path || '';
+    if (!image && !file) return;
     event.preventDefault();
-    const file = img.dataset.path || '';
-    const name = (file.split(/[\\/]/).pop()) || img.alt || 'image.png';
-    const item = { kind: 'image', name, path: file || undefined, mediaType, data };
-    const slash = file.lastIndexOf('/');
+    const name = (file.split(/[\\/]/).pop()) || media.alt || 'image.png';
+    const item = image ? { kind: 'image', name, path: file || undefined, mediaType, data } : { kind: 'file', name, path: file };
+    const where = attachmentLocation(file);
     openMenu({ getBoundingClientRect: () => ({ left: event.clientX, bottom: event.clientY }) }, [
-      { label: 'Open image', run: () => showAttachment(item) },
-      { label: 'Add to chat', run: () => addAttachments([{ kind: 'image', name, mediaType, data }]) },
-      { label: 'Copy image', run: async () => { await window.desk.clipboard.writeImage(img.src); showToast('Image copied'); } },
-      ...(slash > 0 ? [{ label: SHOW_IN_FILES, run: () => window.desk.files.reveal(file.slice(0, slash), file.slice(slash + 1)) }] : []),
-      { label: 'Save a copy…', run: async () => { const r = await window.desk.saveImage(name, data); if (r?.ok) showToast(`Saved ${r.path}`); } },
+      ...(!preview && image ? [{ label: 'Open image', run: () => showAttachment(item, imageGallery(media, item)) }]
+        : where ? [{ label: 'Open', run: () => window.desk.files.open(...where) }] : []),
+      { label: 'Add to chat', run: () => {
+        if (viewer) closeViewer();
+        addAttachments([item]);
+      } },
+      ...(image ? [{ label: 'Copy image', run: async () => { await window.desk.clipboard.writeImage(media.src); showToast('Image copied'); } }] : []),
+      ...(where ? [{ label: SHOW_IN_FILES, run: () => window.desk.files.reveal(...where) }] : []),
+      ...(image ? [{ label: 'Save a copy…', run: async () => { const r = await window.desk.saveImage(name, data); if (r?.ok) showToast(`Saved ${r.path}`); } }] : []),
     ]);
   });
 
-  async function showAttachment(item) {
-    const slash = item.path ? item.path.lastIndexOf('/') : -1;
-    const where = slash > 0 ? [item.path.slice(0, slash), item.path.slice(slash + 1)] : null;
+  async function showAttachment(item, images = [item]) {
+    viewerImages = images;
+    viewerImageIndex = images.indexOf(item);
+    const where = attachmentLocation(item.path);
     $('viewer-name').textContent = item.name;
     $('viewer-open').hidden = !where;
     $('viewer-reveal').hidden = !where;
     $('viewer-open').onclick = () => where && window.desk.files.open(...where);
     $('viewer-reveal').onclick = () => where && window.desk.files.reveal(...where);
     const body = $('viewer-body');
+    body.dataset.path = item.path || '';
+    body.scrollTop = 0;
+    body.scrollLeft = 0;
     body.className = `viewer-body ${item.kind}`;
     if (item.kind === 'image') {
       body.replaceChildren(Object.assign(el('img'), { src: `data:${item.mediaType};base64,${item.data}`, alt: item.name }));
@@ -3031,7 +3074,7 @@
       if (media) {
         if ($('viewer-name').textContent !== item.name) return;
         body.replaceChildren(Object.assign(el(media.kind, `media-player ${media.kind}`), { src: media.url, controls: true, autoplay: true }));
-        viewerReturn = document.activeElement;
+        if ($('viewer').hidden) viewerReturn = document.activeElement;
         $('viewer').hidden = false;
         $('viewer-close').focus();
         return;
@@ -3045,17 +3088,20 @@
           : preview?.kind === 'binary' ? 'This file is not text; open it in its app.'
             : `Cannot preview this file${preview?.error ? `: ${preview.error}` : ''}.`)));
     }
-    viewerReturn = document.activeElement;
+    if ($('viewer').hidden) viewerReturn = document.activeElement;
     $('viewer').hidden = false;
     $('viewer-close').focus();
   }
 
   function closeViewer() {
     if ($('viewer').hidden) return;
+    closeMenu();
     $('viewer').hidden = true;
     $('viewer-body').replaceChildren();
     viewerReturn?.focus?.();
     viewerReturn = null;
+    viewerImages = [];
+    viewerImageIndex = -1;
   }
 
   $('viewer-close').onclick = closeViewer;
@@ -3063,8 +3109,18 @@
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !$('viewer').hidden) {
       event.stopPropagation();
-      closeViewer();
+      if (!$('menu').hidden) closeMenu();
+      else closeViewer();
+      return;
     }
+    if ($('viewer').hidden || !$('menu').hidden || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+    if (event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    const step = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+    if (!step || viewerImages.length < 2 || viewerImageIndex < 0 || !$('viewer-body').querySelector('img')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const next = viewerImageIndex + step;
+    if (next >= 0 && next < viewerImages.length) showAttachment(viewerImages[next], viewerImages);
   }, true);
 
   function renderAttachments() {

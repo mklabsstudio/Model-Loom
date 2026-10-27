@@ -104,7 +104,7 @@ rm -rf "/Applications/Model Loom.app" && cp -R "dist/mac-arm64/Model Loom.app" /
 
 ```sh
 npm start           # run from source
-npm run dist:win    # → dist/Model-Loom-Setup-0.1.1.exe (NSIS installer) and dist/win-unpacked
+npm run dist:win    # → dist/Model-Loom-Setup-0.1.3.exe (NSIS installer) and dist/win-unpacked
 ```
 
 `dist:win` skips electron-builder's native rebuild (`-c.npmRebuild=false`): node-pty ships N-API prebuilds for
@@ -117,6 +117,7 @@ Windows account.
 ```sh
 npm run check                                                      # syntax of every source file
 node --experimental-test-module-mocks --test tests/*.test.mjs      # all tests
+npx electron tests/preview-smoke.cjs /absolute/path/to/app.asar     # packaged preview and keyboard checks
 ```
 
 ## Using it
@@ -127,6 +128,9 @@ node --experimental-test-module-mocks --test tests/*.test.mjs      # all tests
 - **Composer**: `+` attaches files (images go to the model, other files as paths the agent reads);
   you can also drop files on the window or paste images. The chip next to it is the permission mode.
   The ring on the right is the context window in use (hover for the breakdown).
+- **Image preview**: use `←` / `→` to switch between images in the chat or attached images, or between
+  images in the current Files folder, on macOS and Windows. Right-click media in the preview for file actions;
+  images also support copying and saving a copy. `Esc` closes the menu first, then the preview.
 - Messages sent while the agent works reach it at its next step.
 - **Anthropic account**: `claude auth login` in the panel's terminal signs Claude Code in on Anthropic's own page;
   Model Loom then shows the account in Settings → AI, and **Add models…** turns its models into AIs (no address,
