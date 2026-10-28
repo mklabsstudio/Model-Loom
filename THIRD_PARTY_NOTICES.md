@@ -1,6 +1,6 @@
 # Third-party notices
 
-Model Loom 0.1.6 is licensed under the MIT License (see LICENSE). It ships with the software below. Each part keeps its own license; the license of Model Loom's own code does not cover it.
+Model Loom 0.1.7 is licensed under the MIT License (see LICENSE). It ships with the software below. Each part keeps its own license; the license of Model Loom's own code does not cover it.
 
 ## Claude Agent SDK and Claude Code (Anthropic)
 
