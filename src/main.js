@@ -22,9 +22,10 @@ import {
 } from './skills.js';
 import { describeFile, folderForBranch, gitChanges, gitDiff, gitInfo, listFolder, readPreview, resolveInside, searchCode } from './workspace.js';
 import { PanelBrowser } from './browser.js';
-import { configuredMcpServers, listPlugins, outsideBrowserTools, pluginMcpServers } from './plugins.js';
+import { configuredMcpServers, listPlugins, outsideBrowserTools, pluginMcpServers, skillMeta } from './plugins.js';
 import { roleTools, ToolAccess } from './tool-profile.js';
 import { disabledExternalPlugins, externalName, runtimePlugins } from './runtime-plugin.js';
+import { claudeSkillFolder, createClaudeSkill, isClaudeSkill, listClaudeSkills, setClaudeSkillEnabled } from './claude-skills.js';
 import {
   createRule, importClineRules, listRules, openRulesFolder, readRule, removeRule, rulesPrompt, rulesText, saveRule, setRuleEnabled,
 } from './rules.js';
@@ -198,7 +199,7 @@ ipcMain.handle('settings:save', (_event, next) => {
   if (invalid.length) return { ok: false, error: `Environment variables: line ${invalid.join(', ')} is not KEY=VALUE.` };
   try {
     // Folders are chosen on the new-chat screen, not in this dialog; keep them.
-    settings = saveSettings({ ...next, multis: settings.multis, environments: settings.environments, envPresets: settings.envPresets, lastFolder: settings.lastFolder, recentFolders: settings.recentFolders, folderAdded: settings.folderAdded, always: settings.always, externalContext: settings.externalContext, chatProviders: settings.chatProviders, pinned: settings.pinned, unread: settings.unread, thinking: settings.thinking, providers: settings.providers, activeProvider: settings.activeProvider, autoUserSkillsOff: settings.autoUserSkillsOff, autoNextStep: settings.autoNextStep });
+    settings = saveSettings({ ...next, multis: settings.multis, environments: settings.environments, envPresets: settings.envPresets, lastFolder: settings.lastFolder, recentFolders: settings.recentFolders, folderAdded: settings.folderAdded, always: settings.always, externalContext: settings.externalContext, chatProviders: settings.chatProviders, pinned: settings.pinned, unread: settings.unread, thinking: settings.thinking, providers: settings.providers, activeProvider: settings.activeProvider, autoUserSkillsOff: settings.autoUserSkillsOff, autoNextStep: settings.autoNextStep, newSkillsInClaude: settings.newSkillsInClaude });
     tray?.setContextMenu(trayMenu());       // in the language just chosen
     return { ok: true, settings };
   } catch (error) {
@@ -413,6 +414,7 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
   const nativeSources = library.sources.filter(loadsNatively);
   const skills = claudeDefaults ? 'all' : runtime.skills;
   const knownSkills = [...runtime.skills, ...nativeSources.flatMap(source => source.skills.map(skill => skill.slash))];
+  const claudeSkills = claudeDefaults ? listClaudeSkills({ configDir, cwd: folder }) : [];
   const nativeAgents = nativeSources.some(source => source.agents || source.agentItems?.length);
   const sdkSettings = claudeDefaults ? undefined : disabledExternalPlugins(configDir, folder);
   const outsideBrowsers = outsideBrowserTools({
@@ -443,7 +445,7 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
       const run = await providerRun(providerId, env.CLAUDE_CONFIG_DIR || '', folder);
       return { ...run, ...runtime, skills, sdkSettings, toolAccess: makeAccess(false),
         instructions: [providerById(settings, providerId)?.instructions, limitsPrompt(run.limits)].filter(Boolean).join('\n\n'),
-        rules: [rulesPrompt(alwaysOf('rules')), alwaysSkillsPrompt(alwaysOf('skills')), rulesText(multi.members.find((m) => m.provider === providerId)?.rules)].filter(Boolean).join('\n\n'),
+        rules: [rulesPrompt(alwaysOf('rules')), alwaysSkillsPrompt(alwaysOf('skills'), claudeSkills), rulesText(multi.members.find((m) => m.provider === providerId)?.rules)].filter(Boolean).join('\n\n'),
       };
     },
     hasServer,
@@ -519,7 +521,7 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
     toolAccess,
     mcpServers: toolAccess.servers,
     // Provider instructions follow the shared rules; the team's routing contract comes last.
-    rules: [rulesPrompt(alwaysOf('rules')), alwaysSkillsPrompt(team ? team.leadSkills(alwaysOf('skills')) : alwaysOf('skills')), chosen?.instructions, limitsPrompt(limits), team && rulesText(team.lead.rules), team && team.leadPrompt(), toolAccess.prompt()].filter(Boolean).join('\n\n'),
+    rules: [rulesPrompt(alwaysOf('rules')), alwaysSkillsPrompt(team ? team.leadSkills(alwaysOf('skills')) : alwaysOf('skills'), claudeSkills), chosen?.instructions, limitsPrompt(limits), team && rulesText(team.lead.rules), team && team.leadPrompt(), toolAccess.prompt()].filter(Boolean).join('\n\n'),
     toolPolicy: team ? (input) => team.guardLeadTool(input) : undefined,
     repeatHint: team?.chatMembers().length ? 'If the next step belongs to a team member (code goes to the code member), hand it over now with mcp__multi__delegate and a complete brief.' : '',
     emit: (event) => {
@@ -954,7 +956,15 @@ function setAlways(kind, id, on) {
 }
 const kindCall = (kind, work) => skillCall(async (args) => markAlways(kind, await work(args)));
 
-ipcMain.handle('skills:list', kindCall('skills', () => listSkills()));
+// Settings → Skills lists Model Loom's own skills, then Claude Code's (yours and the folder's) for the folder the
+// window last listed; every change answers with the same combined list.
+let skillsFolder = '';
+const claudeWhere = () => ({ configDir: agentEnv().CLAUDE_CONFIG_DIR || path.join(app.getPath('home'), '.claude'),
+  cwd: skillsFolder && fs.existsSync(skillsFolder) ? skillsFolder : '' });
+const allSkills = () => [...listSkills().map((skill) => ({ ...skill, group: 'Model Loom' })),
+  ...listClaudeSkills(claudeWhere()).map((skill) => ({ ...skill, groupNote: settings.claudeDefaults === false ? 'Loads only with Standard Claude Code plugins and skills on (Settings → General).' : '' }))];
+const skillMd = (id) => path.join(claudeSkillFolder(claudeWhere(), id).dir, 'SKILL.md');
+ipcMain.handle('skills:list', kindCall('skills', ({ cwd } = {}) => { skillsFolder = cwd || ''; return allSkills(); }));
 
 // Settings → Plugins: what Claude Code loads for a folder besides Model Loom's own skills (read-only).
 const pluginsFor = (cwd) => {
@@ -983,14 +993,41 @@ ipcMain.handle('plugins:open', (_event, { cwd, dir }) => {
   const known = pluginsFor(cwd).sources.map((source) => source.dir);
   return known.includes(dir) ? shell.openPath(fs.existsSync(dir) ? dir : path.dirname(dir)) : 'Unknown folder';
 });
-ipcMain.handle('skills:always', kindCall('skills', ({ id, always }) => { setAlways('skills', id, always); return listSkills(); }));
-ipcMain.handle('skills:toggle', kindCall('skills', ({ id, enabled }) => setSkillEnabled(id, enabled)));
-ipcMain.handle('skills:read', skillCall(({ id }) => ({ text: readSkill(id) })));
-ipcMain.handle('skills:save', kindCall('skills', ({ id, text }) => saveSkill(id, text)));
-ipcMain.handle('skills:create', kindCall('skills', ({ id }) => createSkill(id)));
-ipcMain.handle('skills:remove', kindCall('skills', ({ id }) => removeSkill(id)));
-ipcMain.handle('skills:import-cline', kindCall('skills', () => importFromCline(settings.lastFolder)));
-ipcMain.handle('skills:open-folder', skillCall(() => openSkillsFolder()));
+ipcMain.handle('skills:always', kindCall('skills', ({ id, always }) => { setAlways('skills', id, always); return allSkills(); }));
+ipcMain.handle('skills:toggle', kindCall('skills', ({ id, enabled }) => {
+  if (isClaudeSkill(id)) setClaudeSkillEnabled(claudeWhere(), id, enabled);
+  else setSkillEnabled(id, enabled);
+  return allSkills();
+}));
+ipcMain.handle('skills:read', skillCall(({ id }) => ({ text: isClaudeSkill(id) ? fs.readFileSync(skillMd(id), 'utf8') : readSkill(id) })));
+ipcMain.handle('skills:save', kindCall('skills', ({ id, text }) => {
+  if (!isClaudeSkill(id)) saveSkill(id, text);
+  else if (!skillMeta(text).description) throw new Error('SKILL.md needs a front matter block with name and description.');
+  else fs.writeFileSync(skillMd(id), text);
+  return allSkills();
+}));
+// Settings → Skills → "Create new skills in Claude Code": new skills go to ~/.claude/skills, shared with Claude Code.
+ipcMain.handle('skills:create', kindCall('skills', ({ id }) => {
+  if (settings.newSkillsInClaude) createClaudeSkill(claudeWhere(), id);
+  else createSkill(id);
+  return allSkills();
+}));
+ipcMain.handle('settings:new-skills-in-claude', (_event, { on }) => {
+  settings = saveSettings({ ...settings, newSkillsInClaude: !!on });
+  return settings.newSkillsInClaude;
+});
+ipcMain.handle('skills:remove', kindCall('skills', async ({ id }) => {
+  if (isClaudeSkill(id)) await shell.trashItem(path.dirname(skillMd(id)));
+  else await removeSkill(id);
+  return allSkills();
+}));
+ipcMain.handle('skills:import-cline', kindCall('skills', async () => ({ ...(await importFromCline(settings.lastFolder)), skills: allSkills() })));
+ipcMain.handle('skills:open-folder', skillCall(() => {
+  if (!settings.newSkillsInClaude) return openSkillsFolder();
+  const dir = path.join(claudeWhere().configDir, 'skills');
+  fs.mkdirSync(dir, { recursive: true });
+  return shell.openPath(dir);
+}));
 
 ipcMain.handle('rules:list', kindCall('rules', () => listRules()));
 ipcMain.handle('rules:always', kindCall('rules', ({ id, always }) => { setAlways('rules', id, always); return listRules(); }));

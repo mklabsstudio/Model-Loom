@@ -40,6 +40,7 @@ contextBridge.exposeInMainWorld('desk', {
   setMode: (id, mode) => ipcRenderer.invoke('session:mode', { id, mode }),
   setThinking: (id, level) => ipcRenderer.invoke('session:thinking', { id, level }),
   saveThinking: (level) => ipcRenderer.invoke('settings:thinking', { level }),
+  setNewSkillsInClaude: (on) => ipcRenderer.invoke('settings:new-skills-in-claude', { on }),
   setAutoUserSkills: (folder, on) => ipcRenderer.invoke('settings:auto-user-skills', { folder, on }),
   setAutoNextStep: (folder, max) => ipcRenderer.invoke('settings:auto-next-step', { folder, max }),
   checkServer: (provider) => ipcRenderer.invoke('server:check', { provider }),
@@ -89,7 +90,7 @@ contextBridge.exposeInMainWorld('desk', {
   selectExternalContext: (cwd, file, selected) => ipcRenderer.invoke('plugins:select', { cwd, file, selected }),
   openPluginFolder: (cwd, dir) => ipcRenderer.invoke('plugins:open', { cwd, dir }),
   skills: {
-    list: () => ipcRenderer.invoke('skills:list'),
+    list: (cwd) => ipcRenderer.invoke('skills:list', { cwd }),
     toggle: (id, enabled) => ipcRenderer.invoke('skills:toggle', { id, enabled }),
     always: (id, always) => ipcRenderer.invoke('skills:always', { id, always }),
     read: (id) => ipcRenderer.invoke('skills:read', { id }),

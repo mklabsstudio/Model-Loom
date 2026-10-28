@@ -171,6 +171,11 @@ npx electron tests/preview-smoke.cjs /absolute/path/to/app.asar     # packaged p
   Only names and descriptions load initially. **Prefer** adds a reminder to consider a skill; its full
   instructions still load through `Skill` only when relevant. Runtime plugin copies omit the old injecting
   skill-router hooks while retaining file checks.
+- **Settings → Skills**: Model Loom's own skills, then Claude Code's (`~/.claude/skills`, and the open folder's
+  `.claude/skills`), each with On, Prefer, Edit and Trash. Off moves a skill to the sibling `skills-disabled`
+  folder, which Claude Code does not read either. **Create new skills in Claude Code** makes New skill write to
+  `~/.claude/skills`, so Claude Code has it too.
+- Claude Code's background-task notifications show as a status line per task, the details folded.
 - **Settings → Plugins**: with standard Claude Code plugins and skills off, select individual external skills
   and agents for new Model Loom chats; global plugins are then disabled in the session overlay. Selected items and their resources are
   copied into an app-managed runtime plugin; Claude Code's settings and original plugins stay intact.

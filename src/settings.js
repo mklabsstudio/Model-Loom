@@ -35,6 +35,7 @@ const DEFAULTS = {
   warmCache: true,                     // read a folder's system prompt and tools on the server before the first message (relay.js)
   leanTools: true,                     // role-specific built-ins; optional MCP tools load on demand
   externalContext: [],                // explicitly selected external skills/agents (source paths), for when claudeDefaults is off
+  newSkillsInClaude: false,           // true: Settings → Skills creates new skills in Claude Code's ~/.claude/skills, shared with Claude Code
   claudeDefaults: true,               // true: Claude Code's own plugins and skills load as in Claude Code, next to Model Loom's
 };
 

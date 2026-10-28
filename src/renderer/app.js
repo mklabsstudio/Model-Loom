@@ -1427,6 +1427,17 @@
       compressedForks.delete(fork);
     }
     const shown = view && state.sessions.get(view.id) === view;      // not closed meanwhile
+    if (!result.ok && result.stopped) {
+      // Stopped or cancelled: the fork is in the Trash, so its tab goes too; back to the chat it came from.
+      if (shown) {
+        const wasActive = state.activeId === view.id;
+        closeChat(view);
+        const source = [...state.sessions.values()].find((session) => session.sdkId === sdkId);
+        if (wasActive && source) activate(source.id);
+      } else await refreshHistory();
+      renderChatList();
+      return showToast('Compression cancelled; the unfinished copy was deleted.', { ms: 6000 });
+    }
     if (!result.ok) {
       await refreshHistory();                   // the unfinished fork went to the Trash
       const why = result.stopped ? 'Compression stopped' : `Could not compress: ${window.i18n.t(result.error || '')}`;   // the reason comes from main.js in English
@@ -1458,11 +1469,22 @@
   function compressProgress(view, info) {
     const ai = providerName(compressing.get(info.source)?.provider);
     showPending(view, info.total ? `Compressing for ${ai}: part ${info.step} of ${info.total}` : `Compressing for ${ai}…`);
+    // Cancel stops it; the unfinished fork goes to the Trash and its tab closes (compressEntry).
+    const cancel = el('button', 'ghost small', info.cancelling ? 'Cancelling…' : 'Cancel');
+    cancel.type = 'button';
+    cancel.disabled = !!info.cancelling;
+    cancel.onclick = () => {
+      info.cancelling = true;
+      cancel.disabled = true;
+      cancel.textContent = 'Cancelling…';
+      window.desk.stopCompress(info.source);
+    };
+    view.pending.append(cancel);
   }
   // The fork shows in the list as soon as it exists; started from this window, it opens with the progress in it.
   window.desk.onCompressProgress(async ({ sessionId, fork, step, total }) => {
     const known = compressedForks.get(fork);
-    const info = { source: sessionId, step, total, view: known?.view };
+    const info = { source: sessionId, step, total, view: known?.view, cancelling: known?.cancelling };
     compressedForks.set(fork, info);
     if (known) {
       if (info.view) compressProgress(info.view, info);
@@ -1499,7 +1521,37 @@
     }
   }
 
+  // Claude Code reports its background tasks to the model as a user message of <task-notification> blocks: shown
+  // as a status line each, the details folded, instead of a bubble of raw tags.
+  const TASK_NOTE = /<task-notification>([\s\S]*?)<\/task-notification>/g;
+  function taskNotifications(text) {
+    const notes = [...(text || '').matchAll(TASK_NOTE)].map(([, body]) => {
+      const tag = (name) => (new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(body)?.[1] || '').trim();
+      return { id: tag('task-id'), status: tag('status'), summary: tag('summary'), note: tag('note'), output: tag('output-file') };
+    });
+    return notes.length ? { notes, rest: text.replace(TASK_NOTE, '').replace(/<\/?system-reminder>/g, '').trim() } : null;
+  }
+
+  function addTaskNotices(session, { notes, rest }) {
+    const row = el('div', 'msg task-notices');
+    for (const note of notes) {
+      const status = note.status || 'update';
+      const item = el('details', 'task-notice');
+      item.append(el('summary', '', `<span class="task-status ${/^(completed|done)$/.test(status) ? 'ok' : /fail|error|killed/.test(status) ? 'bad' : 'idle'}">${escapeHtml(status)}</span>`
+        + `<span class="task-kind">Background task</span>${note.summary ? `<span class="task-summary">${escapeHtml(note.summary)}</span>` : ''}`));
+      const body = el('div', 'task-notice-body');
+      if (note.note) body.append(el('p', '', escapeHtml(note.note)));
+      body.append(el('p', 'task-notice-meta', [note.id && `ID ${escapeHtml(note.id)}`, note.output && `<code>${escapeHtml(note.output)}</code>`].filter(Boolean).join(' · ')));
+      item.append(body);
+      row.append(item);
+    }
+    if (rest) row.append(el('div', 'task-notice-rest', renderMarkdown(rest)));
+    session.view.append(row);
+  }
+
   function addUserBubble(session, text, attachments, midTurn, time) {
+    const tasks = !attachments.length && taskNotifications(text);
+    if (tasks) return addTaskNotices(session, tasks);
     // The skills this chat already gave the model (also from its history): pinned, not sent again.
     for (const item of attachments) if (item.kind === 'skill') (session.sentSkills ||= new Map()).set(item.id, item);
     const row = el('div', 'msg user');
@@ -3492,6 +3544,7 @@
     for (const name of ['permissionMode', 'envText']) form.elements[name].value = state.settings[name] || '';
     form.elements.isolateConfig.checked = !!state.settings.isolateConfig;
     form.elements.claudeDefaults.checked = !!state.settings.claudeDefaults;
+    $('new-skills-in-claude').checked = !!state.settings.newSkillsInClaude;
     form.elements.leanTools.checked = state.settings.leanTools !== false;
     form.elements.language.value = state.settings.language || 'en';
     form.elements.warmCache.checked = state.settings.warmCache !== false;
@@ -3563,7 +3616,8 @@
       box.replaceChildren(el('p', 'skills-message error', escapeHtml(result.error)));
       return;
     }
-    const blocks = result.sources.filter((source) => source.kind !== 'user' || source.skills.length).map((source) => pluginBlock(folder, source));
+    // Your Claude Code skills and the project's are in the Skills tab; the project keeps its block for its options.
+    const blocks = result.sources.filter((source) => source.kind !== 'user').map((source) => pluginBlock(folder, source));
     if (!result.sources.some((source) => source.kind === 'plugin')) {
       blocks.push(el('p', 'plugins-note', 'No Claude Code plugins installed. Install them in Claude Code (<code>/plugin</code>), then select individual skills here.'));
     }
@@ -3644,6 +3698,15 @@
       text.append(row);
       option.append(box, text);
       block.append(option);
+    }
+    if (source.kind === 'project') {
+      const note = el('p', 'plugins-note', 'This project\'s skills are in the <a href="#">Skills</a> tab.');
+      note.querySelector('a').onclick = (event) => {
+        event.preventDefault();
+        showTab('skills');
+      };
+      block.append(note);
+      return block;
     }
     const list = el('ul', 'skills-list plugin-skills');
     const selectForLoom = (item) => {
@@ -4361,7 +4424,10 @@
         return;
       }
       const header = el('li', 'skill skill-header', `<span class="skill-info"></span><span class="col">On</span><span class="col">${noun === 'skill' ? 'Prefer' : 'Always'}</span><span class="col-actions"></span>`);
-      part('list').replaceChildren(header, ...items.map((item) => {
+      // Skills come in groups (Model Loom's, then Claude Code's): a title row where the group changes.
+      const groupRow = (item, index) => (item.group && item.group !== items[index - 1]?.group
+        ? [el('li', 'skill-group', `<b>${escapeHtml(item.group)}</b>${item.groupNote ? `<span>${escapeHtml(item.groupNote)}</span>` : ''}`)] : []);
+      part('list').replaceChildren(header, ...items.flatMap((item, index) => [...groupRow(item, index), (() => {
         const row = el('li', `skill${item.enabled ? '' : ' off'}`);
         const info = el('div', 'skill-info', `<b>${escapeHtml(item.name)}</b><span>${escapeHtml(item.description || 'No description')}</span>`);
         const switchFor = (checked, title, onChange, disabled) => {
@@ -4390,7 +4456,7 @@
         actions.append(edit, remove);
         row.append(info, toggle, always, actions);
         return row;
-      }));
+      })()]));
     }
 
     async function openEditor(item) {
@@ -4435,11 +4501,16 @@
     return { load };
   }
 
+  $('new-skills-in-claude').onchange = async (event) => {
+    state.settings.newSkillsInClaude = await window.desk.setNewSkillsInClaude(event.target.checked);
+  };
+
   const libraries = {
-    skills: library('skills', window.desk.skills, {
+    // Claude Code's skills of the chat's folder come along (its .claude/skills), as in Settings → Plugins.
+    skills: library('skills', { ...window.desk.skills, list: () => window.desk.skills.list(active()?.cwd || state.draft.folder || '') }, {
       noun: 'skill',
       empty: 'No skills yet. Import them from Cline or create a new one.',
-      idFor: (name) => name,
+      idFor: (name) => (state.settings?.newSkillsInClaude ? `user:${name}` : name),
     }),
     rules: library('rules', window.desk.rules, {
       noun: 'rule',

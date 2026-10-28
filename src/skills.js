@@ -276,11 +276,12 @@ function readFolder(dir, enabled) {
 }
 
 // Preferred skills remain visible in each session; their full bodies load through Skill only when relevant.
-export function alwaysSkillsPrompt(always = []) {
-  const skills = readFolder(enabledDir(), true).filter((skill) => always.includes(skill.id));
+// `claude`: Claude Code's enabled skills (claude-skills.js), when the session loads them.
+export function alwaysSkillsPrompt(always = [], claude = []) {
+  const skills = [...readFolder(enabledDir(), true), ...claude.filter((skill) => skill.enabled)].filter((skill) => always.includes(skill.id));
   if (!skills.length) return '';
   return ['# Preferred skills', 'Consider these skills for each task. Their instructions are not loaded. When relevant, load the skill with Skill before following it; skills do not change your team role.',
-    ...skills.map(skill => `- ${skill.tool}: ${skill.description.slice(0, 180)}`)].join('\n');
+    ...skills.map(skill => `- ${skill.tool}: ${(skill.description || '').slice(0, 180)}`)].join('\n');
 }
 
 export function listSkills() {
