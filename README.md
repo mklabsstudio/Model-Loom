@@ -171,16 +171,19 @@ npx electron tests/preview-smoke.cjs /absolute/path/to/app.asar     # packaged p
   Only names and descriptions load initially. **Prefer** adds a reminder to consider a skill; its full
   instructions still load through `Skill` only when relevant. Runtime plugin copies omit the old injecting
   skill-router hooks while retaining file checks.
-- **Settings → Plugins**: select individual external skills and agents for new Model Loom chats.
-  Global plugins such as ECC are disabled in the session overlay. Selected items and their resources are
+- **Settings → Plugins**: with standard Claude Code plugins and skills off, select individual external skills
+  and agents for new Model Loom chats; global plugins are then disabled in the session overlay. Selected items and their resources are
   copied into an app-managed runtime plugin; Claude Code's settings and original plugins stay intact.
   Selected subagents are available in standalone chats; Multi AI continues to route work through `delegate`.
 - A foreground `sleep` over 15 s is refused with what to do instead (background run or an `until` loop).
 
 ## Settings
 
+- **Standard Claude Code plugins and skills** (on by default): sessions load the project's, the user's and the
+  enabled plugins' skills, agents and hooks as Claude Code does, next to Model Loom's own skills. Off: only
+  Model Loom's skills and the items selected in Settings → Plugins.
 - **Separate Claude config for Model Loom** (off by default): sessions use their own chat and memory store
-  in the app's data folder instead of `~/.claude`. Global plugins are excluded in either mode. User-level
+  in the app's data folder instead of `~/.claude`. User-level
   MCP configurations from `~/.claude.json` are copied in once, and chats started from
   Model Loom before (entrypoint `sdk-ts`) are copied over. A `CLAUDE_CONFIG_DIR` in the environment
   variables takes precedence.

@@ -200,6 +200,8 @@ test('a lead that delegates code does not see the code-building skills', () => {
   solo.multi.members = solo.multi.members.filter((m) => m.provider !== 'qwen');
   assert.deepEqual(solo.leadSkills(skills), skills, 'without a coder the lead builds, so it keeps them');
   assert.equal(fixture().leadSkills(undefined), undefined);
+  assert.deepEqual(fixture().leadSkills('all', ['agent-desk:fix-bug', 'local-llm', 'ecc:pdf']), ['local-llm', 'ecc:pdf'], 'standard Claude Code skills: the known ones without code-building');
+  assert.equal(fixture(['planning', 'code']).leadSkills('all', ['agent-desk:fix-bug']), 'all', 'a lead that codes keeps every skill');
 });
 
 test('the lead prompt keeps what a brief needs and leaves the members\' own contract to them', () => {

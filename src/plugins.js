@@ -143,17 +143,41 @@ export function outsideBrowserTools({ cwd, configDir, claudeJson }) {
     for (const name of browserServers(user.projects?.[cwd]?.mcpServers)) rules.push(`mcp__${name}`);
     for (const name of browserServers(readJson(path.join(cwd, '.mcp.json'))?.mcpServers)) rules.push(`mcp__${name}`);
   }
-  const installed = readJson(path.join(configDir, 'plugins', 'installed_plugins.json'))?.plugins || {};
-  for (const [key, value] of Object.entries(installed)) {
-    for (const install of [value].flat()) {
-      if (!install?.installPath) continue;
-      const manifest = readJson(path.join(install.installPath, '.claude-plugin', 'plugin.json'))?.mcpServers;
-      const servers = {
-        ...readJson(path.join(install.installPath, '.mcp.json'))?.mcpServers,
-        ...(typeof manifest === 'string' ? readJson(path.join(install.installPath, manifest))?.mcpServers : manifest),
-      };
-      for (const name of browserServers(servers)) rules.push(`mcp__plugin_${key.split('@')[0]}_${name}`);
-    }
+  for (const { key, servers } of installedPluginServers(configDir)) {
+    for (const name of browserServers(servers)) rules.push(`mcp__plugin_${key.split('@')[0]}_${name}`);
   }
   return [...new Set(rules)];
+}
+
+// The MCP servers each installed plugin declares (.mcp.json, or mcpServers in its manifest).
+function installedPluginServers(configDir) {
+  const installed = readJson(path.join(configDir, 'plugins', 'installed_plugins.json'))?.plugins || {};
+  return Object.entries(installed).flatMap(([key, value]) => [value].flat().filter(install => install?.installPath).map(install => {
+    const manifest = readJson(path.join(install.installPath, '.claude-plugin', 'plugin.json'))?.mcpServers;
+    const servers = {
+      ...readJson(path.join(install.installPath, '.mcp.json'))?.mcpServers,
+      ...(typeof manifest === 'string' ? readJson(path.join(install.installPath, manifest))?.mcpServers : manifest),
+    };
+    return { key, root: install.installPath, servers };
+  }));
+}
+
+// Sessions run with strictMcpConfig, so the enabled plugins' own servers come in through Model Loom, under the
+// names Claude Code gives them (mcp__plugin_<plugin>_<server>__*) so a plugin's skills find their tools.
+export function pluginMcpServers({ cwd, configDir }) {
+  const enabled = {
+    ...readJson(path.join(configDir, 'settings.json'))?.enabledPlugins,
+    ...(cwd ? readJson(path.join(cwd, '.claude', 'settings.json'))?.enabledPlugins : null),
+    ...(cwd ? readJson(path.join(cwd, '.claude', 'settings.local.json'))?.enabledPlugins : null),
+  };
+  const withRoot = (value, root) => (typeof value === 'string' ? value.replaceAll('${CLAUDE_PLUGIN_ROOT}', root)
+    : Array.isArray(value) ? value.map(item => withRoot(item, root))
+      : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, withRoot(v, root)])) : value);
+  const all = {};
+  for (const { key, root, servers } of installedPluginServers(configDir)) {
+    if (enabled[key] === false) continue;
+    const own = Object.fromEntries(Object.entries(servers).filter(([name, value]) => value && !browserServers({ [name]: value }).length));
+    for (const [name, value] of Object.entries(own)) all[`plugin_${key.split('@')[0]}_${name}`] = withRoot(value, root);
+  }
+  return all;
 }

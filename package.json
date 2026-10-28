@@ -41,7 +41,11 @@
     "afterPack": "scripts/macos-after-pack.mjs",
     "mac": {
       "files": [
-        "!node_modules/@anthropic-ai/claude-agent-sdk-win32-*/**"
+        "!node_modules/@anthropic-ai/claude-agent-sdk-win32-*/**",
+        "!Model Loom.app/**",
+        "!dist/**",
+        "!tests/**",
+        "!.claude/**"
       ],
       "target": [
         {
@@ -60,7 +64,11 @@
     },
     "win": {
       "files": [
-        "!node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**"
+        "!node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**",
+        "!Model Loom.app/**",
+        "!dist/**",
+        "!tests/**",
+        "!.claude/**"
       ],
       "target": [
         {

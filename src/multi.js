@@ -365,9 +365,10 @@ export class MultiTeam {
   }
 
   // The enabled skills (Skill tool names, or ids) the lead may load: without the code-building ones when it delegates code.
-  leadSkills(skills) {
+  // 'all' (Claude Code's standard skills) cannot drop names, so it becomes `known`, the skills found on disk.
+  leadSkills(skills, known = []) {
     if (!skills || !delegatedCode(this.multi).length) return skills;
-    return skills.filter((name) => !CODE_SKILLS.has(name.split(':').pop()));
+    return (skills === 'all' ? known : skills).filter((name) => !CODE_SKILLS.has(name.split(':').pop()));
   }
 
   // PreToolUse runs even under Allow everything, where canUseTool is skipped.

@@ -34,7 +34,8 @@ const DEFAULTS = {
   claudeCodeChats: 'bottom',           // the Claude Code section of the chat list: 'top' (above your chats) or 'bottom'
   warmCache: true,                     // read a folder's system prompt and tools on the server before the first message (relay.js)
   leanTools: true,                     // role-specific built-ins; optional MCP tools load on demand
-  externalContext: [],                // explicitly selected external skills/agents (source paths); no global plugins
+  externalContext: [],                // explicitly selected external skills/agents (source paths), for when claudeDefaults is off
+  claudeDefaults: true,               // true: Claude Code's own plugins and skills load as in Claude Code, next to Model Loom's
 };
 
 const file = () => path.join(app.getPath('userData'), 'settings.json');

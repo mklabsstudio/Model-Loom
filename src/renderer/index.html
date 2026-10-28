@@ -321,7 +321,10 @@
         </select>
       </label>
       <label class="check"><input name="isolateConfig" type="checkbox"> Separate Claude config for Model Loom
-        <span class="hint">Use a separate chat and memory store. Global plugins are excluded from Model Loom in either mode; select individual skills and agents in Plugins. A CLAUDE_CONFIG_DIR below takes precedence.</span>
+        <span class="hint">Use a separate chat and memory store. A CLAUDE_CONFIG_DIR below takes precedence.</span>
+      </label>
+      <label class="check"><input name="claudeDefaults" type="checkbox"> Standard Claude Code plugins and skills
+        <span class="hint">On by default. Load the project's, your and the enabled plugins' skills, agents and hooks as Claude Code does, together with Model Loom's own skills. Off: only Model Loom's skills and the ones selected in Plugins. Start a new chat after changing it.</span>
       </label>
       <label class="check"><input name="leanTools" type="checkbox"> Lean tool set
         <span class="hint">Start with tools for each AI's role. Browser, images, audio, video and remote tools load when needed. Turn off to expose the full built-in tool set.</span>

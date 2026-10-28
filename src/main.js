@@ -22,7 +22,7 @@ import {
 } from './skills.js';
 import { describeFile, folderForBranch, gitChanges, gitDiff, gitInfo, listFolder, readPreview, resolveInside, searchCode } from './workspace.js';
 import { PanelBrowser } from './browser.js';
-import { configuredMcpServers, listPlugins, outsideBrowserTools } from './plugins.js';
+import { configuredMcpServers, listPlugins, outsideBrowserTools, pluginMcpServers } from './plugins.js';
 import { roleTools, ToolAccess } from './tool-profile.js';
 import { disabledExternalPlugins, externalName, runtimePlugins } from './runtime-plugin.js';
 import {
@@ -399,13 +399,22 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
   // (the browser_* tools) is the one to use here.
   const configDir = env.CLAUDE_CONFIG_DIR || path.join(app.getPath('home'), '.claude');
   const library = listPlugins({ cwd: folder, configDir, pluginDir: ensurePlugin() });
-  const external = library.sources.flatMap(source => [
+  // Settings → General → Standard Claude Code plugins and skills: Claude Code loads the project's, the user's and
+  // the enabled plugins' skills and agents itself; Model Loom's own skills come along in either mode. A selected
+  // item goes through the runtime plugin only when its source would not load (off, or a disabled plugin).
+  const claudeDefaults = !!settings.claudeDefaults;
+  const loadsNatively = (source) => claudeDefaults && (source.kind !== 'plugin' || source.enabled !== false);
+  const external = library.sources.filter(source => !loadsNatively(source)).flatMap(source => [
     ...source.skills.map(item => ({ ...item, kind: 'skill', sourceRoot: source.dir })),
     ...(source.agentItems || []).map(item => ({ ...item, kind: 'agent', sourceRoot: source.dir })),
   ]).filter(item => (settings.externalContext || []).includes(item.file));
   const runtime = runtimePlugins({ root: path.join(app.getPath('userData'), 'runtime-plugins'), own: ensurePlugin(), skills: listSkills().filter(s => s.enabled), external });
   const { plugins } = runtime;
-  const sdkSettings = disabledExternalPlugins(configDir, folder);
+  const nativeSources = library.sources.filter(loadsNatively);
+  const skills = claudeDefaults ? 'all' : runtime.skills;
+  const knownSkills = [...runtime.skills, ...nativeSources.flatMap(source => source.skills.map(skill => skill.slash))];
+  const nativeAgents = nativeSources.some(source => source.agents || source.agentItems?.length);
+  const sdkSettings = claudeDefaults ? undefined : disabledExternalPlugins(configDir, folder);
   const outsideBrowsers = outsideBrowserTools({
     cwd: folder, configDir, claudeJson: env.CLAUDE_CONFIG_DIR ? path.join(configDir, '.claude.json') : path.join(app.getPath('home'), '.claude.json'),
   });
@@ -432,7 +441,7 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
     // A member gets the shared rules like any session, then the rules chosen for it in the team.
     memberEnv: async (providerId) => {
       const run = await providerRun(providerId, env.CLAUDE_CONFIG_DIR || '', folder);
-      return { ...run, ...runtime, sdkSettings, toolAccess: makeAccess(false),
+      return { ...run, ...runtime, skills, sdkSettings, toolAccess: makeAccess(false),
         instructions: [providerById(settings, providerId)?.instructions, limitsPrompt(run.limits)].filter(Boolean).join('\n\n'),
         rules: [rulesPrompt(alwaysOf('rules')), alwaysSkillsPrompt(alwaysOf('skills')), rulesText(multi.members.find((m) => m.provider === providerId)?.rules)].filter(Boolean).join('\n\n'),
       };
@@ -475,6 +484,7 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
       const nextNames = new Set([...imageNames, ...names]);
       return { servers: { images: images.mcpServer({ only: [...nextNames] }) }, names: names.map(name => `mcp__images__${name}`), commit: () => { imageNames = nextNames; } };
     };
+    const pluginServers = claudeDefaults ? pluginMcpServers({ cwd: folder, configDir }) : {};
     const remote = configuredMcpServers({ cwd: folder, configDir, claudeJson: env.CLAUDE_CONFIG_DIR ? path.join(configDir, '.claude.json') : path.join(app.getPath('home'), '.claude.json') });
     return new ToolAccess({ servers: lead && teamServer ? { multi: teamServer } : {}, groups: {
       browser: () => ({ servers: { browser: browser.mcpServer() }, names: ['navigate', 'read', 'click', 'type', 'screenshot'].map(name => `mcp__browser__browser_${name}`) }),
@@ -483,6 +493,7 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
         video: mediaGroup(['generate_video']), speech: mediaGroup(['generate_speech', 'create_voice', 'list_voices']),
         transcription: mediaGroup(['transcribe_audio']), audio: mediaGroup(['audio_workflow']),
       } : {}),
+      ...(Object.keys(pluginServers).length ? { plugins: () => ({ servers: pluginServers, names: Object.keys(pluginServers).map(name => `mcp__${name}__*`) }) } : {}),
       ...(Object.keys(remote).length ? { remote: () => ({ servers: remote, names: Object.keys(remote).map(name => `mcp__${name}__*`) }) } : {}),
     } });
   }
@@ -499,11 +510,11 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
     model,
     permissionMode: permissionMode || settings.permissionMode,
     thinking: thinking || settings.thinking,
-    tools: settings.leanTools !== false ? roleTools(team?.lead, { lead: true, delegatedCode: leadDrop.includes('Bash'), agents: external.some(item => item.kind === 'agent') }).filter(name => !leadDrop.includes(name)) : undefined,
+    tools: settings.leanTools !== false ? roleTools(team?.lead, { lead: true, delegatedCode: leadDrop.includes('Bash'), agents: nativeAgents || external.some(item => item.kind === 'agent') }).filter(name => !leadDrop.includes(name)) : undefined,
     disallowedTools: [...leadDrop, ...outsideBrowsers],
     resume,
     plugins,
-    skills: team ? team.leadSkills(runtime.skills) : runtime.skills,
+    skills: team ? team.leadSkills(skills, knownSkills) : skills,
     sdkSettings,
     toolAccess,
     mcpServers: toolAccess.servers,

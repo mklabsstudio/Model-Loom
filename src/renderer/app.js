@@ -3491,6 +3491,7 @@
     const form = $('settings-form');
     for (const name of ['permissionMode', 'envText']) form.elements[name].value = state.settings[name] || '';
     form.elements.isolateConfig.checked = !!state.settings.isolateConfig;
+    form.elements.claudeDefaults.checked = !!state.settings.claudeDefaults;
     form.elements.leanTools.checked = state.settings.leanTools !== false;
     form.elements.language.value = state.settings.language || 'en';
     form.elements.warmCache.checked = state.settings.warmCache !== false;
@@ -3565,6 +3566,9 @@
     const blocks = result.sources.filter((source) => source.kind !== 'user' || source.skills.length).map((source) => pluginBlock(folder, source));
     if (!result.sources.some((source) => source.kind === 'plugin')) {
       blocks.push(el('p', 'plugins-note', 'No Claude Code plugins installed. Install them in Claude Code (<code>/plugin</code>), then select individual skills here.'));
+    }
+    if (state.settings.claudeDefaults) {
+      blocks.unshift(el('p', 'plugins-note', 'Standard Claude Code plugins and skills are on (Settings → General): the project, user and enabled plugin skills load in every chat. A selection here matters only for disabled plugins.'));
     }
     const own = el('p', 'plugins-note', `Model Loom's own skills (${result.agentDesk.count}) are in the <a href="#" data-goto="skills">Skills</a> tab.`);
     own.querySelector('a').onclick = (event) => {
@@ -4449,7 +4453,7 @@
     const form = $('settings-form');
     const next = { ...state.settings };
     for (const name of ['permissionMode', 'envText']) next[name] = form.elements[name].value.trim();
-    for (const name of ['isolateConfig', 'leanTools', 'warmCache']) next[name] = form.elements[name].checked;
+    for (const name of ['isolateConfig', 'claudeDefaults', 'leanTools', 'warmCache']) next[name] = form.elements[name].checked;
     next.language = form.elements.language.value;
     next.claudeCodeChats = form.elements.claudeCodeChats.value;
     const minutes = Number(form.elements.apiTimeoutMin.value);
