@@ -1479,6 +1479,14 @@ function lastMessageTime(store, cwd, sessionId) {
   return time;
 }
 
+// A chat file that exists but holds no user or assistant message (only Claude Code's own bookkeeping lines).
+function isEmptyChat(store, cwd, sessionId) {
+  const configDir = store || path.join(app.getPath('home'), '.claude');
+  const file = path.join(configDir, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${sessionId}.jsonl`);
+  try { return !CHAT_MESSAGE.test(fs.readFileSync(file, 'utf8')); } catch { return false; }
+}
+const CHAT_MESSAGE = /"type"\s*:\s*"(user|assistant)"/;
+
 // Every chat in the recent folders, newest first, each with the folder it belongs to.
 // Model Loom's own config first, then ~/.claude: its chats from Claude Desktop and Claude Code stay in
 // the list and reopen with the config they were saved in. A chat in both (copied over) shows once.
@@ -1491,6 +1499,8 @@ ipcMain.handle('history:all', async () => {
     if (seen.has(info.sessionId)) return;
     seen.add(info.sessionId);
     const time = lastMessageTime(store, info.cwd || folder, info.sessionId) ?? lastMessageTime(store, folder, info.sessionId);
+    // A file with no message is not a chat: what a closing Claude Code writes after the chat was deleted.
+    if (time === null && [info.cwd || folder, folder].some((cwd) => isEmptyChat(store, cwd, info.sessionId))) return;
     const firstPrompt = info.firstPrompt || firstPromptOf(store, info.cwd || folder, info.sessionId) || firstPromptOf(store, folder, info.sessionId) || undefined;
     const forkedFrom = forkedFromOf(store, info.cwd || folder, info.sessionId) || forkedFromOf(store, folder, info.sessionId) || undefined;
     const origin = originOf(store, info.cwd || folder, folder, info.sessionId);
@@ -1618,12 +1628,25 @@ ipcMain.handle('chats:delete', async (_event, { sessionId, store }) => {
   if (!/^[0-9a-f-]{36}$/.test(sessionId)) throw new Error('Invalid session id');
   const configDir = store === undefined ? agentEnv().CLAUDE_CONFIG_DIR : store;
   const projects = path.join(configDir || path.join(app.getPath('home'), '.claude'), 'projects');
-  for (const project of fs.existsSync(projects) ? fs.readdirSync(projects) : []) {
-    const file = path.join(projects, project, `${sessionId}.jsonl`);
-    if (!fs.existsSync(file)) continue;
+  for (const [id, session] of sessions) {
+    if (session.sdkSessionId !== sessionId) continue;
+    session.close();
+    sessions.delete(id);
+  }
+  const files = () => (fs.existsSync(projects) ? fs.readdirSync(projects) : []).map((project) => path.join(projects, project, `${sessionId}.jsonl`)).filter((file) => fs.existsSync(file));
+  for (const file of files()) {
     await shell.trashItem(file);
-    const subagents = path.join(projects, project, sessionId);
+    const subagents = file.slice(0, -'.jsonl'.length);
     if (fs.existsSync(subagents)) await shell.trashItem(subagents);
+  }
+  // Claude Code, closing, writes its last lines (last-prompt, cost-state) and so brings the file back without a
+  // single message; such a file is removed, a chat with messages is never touched.
+  for (const ms of [1000, 3000, 8000]) {
+    setTimeout(() => {
+      for (const file of files()) {
+        try { if (!CHAT_MESSAGE.test(fs.readFileSync(file, 'utf8'))) fs.rmSync(file); } catch { /* gone or busy: the list hides it anyway */ }
+      }
+    }, ms);
   }
   setList('pinned', sessionId, false);
   setList('unread', sessionId, false);
