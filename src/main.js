@@ -570,6 +570,9 @@ ipcMain.handle('providers:save', (_event, provider) => {
   try {
     const result = upsertProvider(settings, provider);
     settings = saveSettings(result.settings);
+    // A new or changed AI whose limits come from its provider is asked now, not at the next start.
+    const saved = settings.providers.find((p) => p.id === result.id);
+    if (saved && reportingAis().includes(saved)) reporterOf(saved).read(saved, true).then(usageChanged, () => {});
     return { settings, id: result.id };
   } catch (error) {
     return { error: error.message };
@@ -730,6 +733,46 @@ async function openRouterReport(ai) {
 const limitReporters = [
   { source: 'openrouter', name: 'OpenRouter', test: (ai) => !!ai.apiKey && isOpenRouter(ai), read: (ai, fresh) => { if (fresh) reportedCache.delete(ai.apiKey); return openRouterReport(ai); } },
 ];
+// An Anthropic API key (api.anthropic.com, or a key with no address): the key's rate limits come back as
+// anthropic-ratelimit-* headers on each answer, so a one-token request reads them. Kept for a minute per key (a
+// failed read for 15 seconds); reads already on the way are shared.
+const anthropicCache = new Map();   // API key → { at, value } or { pending }
+const isAnthropicApi = (ai) => { try { return !ai.baseUrl || new URL(ai.baseUrl).hostname === 'api.anthropic.com'; } catch { return false; } };
+const RATE_WINDOWS = [['requests', 'Requests per minute'], ['input-tokens', 'Input tokens per minute'], ['output-tokens', 'Output tokens per minute'], ['tokens', 'Tokens per minute']];
+async function anthropicReport(ai, fresh) {
+  const cached = anthropicCache.get(ai.apiKey);
+  if (cached?.pending) return cached.pending;
+  if (!fresh && cached && Date.now() - cached.at < (cached.value ? 60_000 : 15_000)) return cached.value;
+  const pending = (async () => {
+    let value = null;
+    try {
+      const base = (ai.baseUrl || 'https://api.anthropic.com').replace(/\/+$/, '').replace(/\/v1$/, '');
+      const response = await fetch(`${base}/v1/messages`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', 'x-api-key': ai.apiKey },
+        body: JSON.stringify({ model: ai.model || 'claude-haiku-4-5', max_tokens: 1, messages: [{ role: 'user', content: '.' }] }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const header = (name) => response.headers.get(`anthropic-ratelimit-${name}`);
+      const windows = [];
+      for (const [key, label] of RATE_WINDOWS) {
+        const limit = Number(header(`${key}-limit`));
+        const remaining = Number(header(`${key}-remaining`));
+        if (!(limit > 0) || !Number.isFinite(remaining)) continue;
+        // input/output tokens cover "tokens" when the key has both.
+        if (key === 'tokens' && windows.some((w) => w.key === 'input-tokens')) continue;
+        const used = Math.max(0, limit - remaining);
+        windows.push({ key, label, percent: Math.max(0, Math.min(100, Math.round((used / limit) * 100))), resetsAt: Date.parse(header(`${key}-reset`)) || 0, detail: `${used.toLocaleString('en')} of ${limit.toLocaleString('en')}` });
+      }
+      if (windows.length) value = { title: 'API rate limits · Anthropic', windows: windows.map(({ key, ...w }) => w), notes: [] };
+    } catch { /* offline, or the key has no access: nothing to show */ }
+    anthropicCache.set(ai.apiKey, { at: Date.now(), value });
+    return value;
+  })();
+  anthropicCache.set(ai.apiKey, { pending });
+  return pending;
+}
+limitReporters.push({ source: 'anthropic', name: 'Anthropic', test: (ai) => !!ai.apiKey && ai.format !== 'openai' && isAnthropicApi(ai), read: anthropicReport });
 // The signed-in Anthropic account's plan: for an AI that goes through Claude Code's own sign-in (no address, no key).
 limitReporters.push({
   source: 'claude', name: 'Claude', test: (ai) => !ai.baseUrl && !ai.apiKey && ai.format !== 'openai',
@@ -741,9 +784,22 @@ limitReporters.push({
   },
 });
 const reporterOf = (ai) => limitReporters.find((r) => r.test(ai));
+// An AI on the signed-in Anthropic account shows the plan always, as Claude Code does; others when asked to.
+const reportingAis = () => (settings?.providers || []).filter((ai) => reporterOf(ai) && (ai.limits?.fromApi || reporterOf(ai).source === 'claude'));
+// At start the providers are asked for their limits at once, so the ring shows them before the first chat; one that
+// does not answer yet (Claude Code still starting, the network not up) is asked again after 10, 30 and 90 seconds.
+async function pingLimits(attempt = 0) {
+  const missing = [];
+  await Promise.all(reportingAis().map(async (ai) => {
+    const report = await reporterOf(ai).read(ai, true).catch(() => null);
+    if (!report?.windows?.length && !report?.notes?.length) missing.push(ai.id);
+  }));
+  usageChanged();
+  const delay = [10, 30, 90][attempt];
+  if (missing.length && delay) setTimeout(() => pingLimits(attempt + 1), delay * 1000);
+}
 ipcMain.handle('usage:reported', async () => {
-  // An AI on the signed-in Anthropic account shows the plan always, as Claude Code does; others when asked to.
-  const ais = settings.providers.filter((ai) => reporterOf(ai) && (ai.limits?.fromApi || reporterOf(ai).source === 'claude'));
+  const ais = reportingAis();
   const reports = await Promise.all(ais.map(async (ai) => {
     const reporter = reporterOf(ai);
     return { id: ai.id, name: ai.name, source: reporter.source, title: `${ai.name} · ${reporter.name}`, ...(await reporter.read(ai)) };
@@ -1184,8 +1240,13 @@ ipcMain.handle('claude:models', async () => {
 // minute; a rate_limit_event in a chat, or a new sign-in, asks again.
 let planCache = null;
 const PLAN_WINDOWS = { five_hour: 'Session limit', seven_day: 'Weekly · all models', seven_day_opus: 'Weekly · Opus', seven_day_sonnet: 'Weekly · Sonnet', seven_day_oauth_apps: 'Weekly · apps' };
-async function claudePlanLimits() {
-  if (planCache && Date.now() - planCache.at < 60_000) return planCache.value;
+let planPending = null;
+function claudePlanLimits() {
+  if (planCache && Date.now() - planCache.at < (planCache.value.available ? 60_000 : 15_000)) return Promise.resolve(planCache.value);
+  planPending ||= readPlanLimits().finally(() => { planPending = null; });
+  return planPending;
+}
+async function readPlanLimits() {
   const abortController = new AbortController();
   let release;
   const hold = new Promise((resolve) => { release = resolve; });
@@ -1830,6 +1891,7 @@ app.whenReady().then(() => {
   protocol.handle('desk-media', serveMedia);
   createWindow();
   createTray();
+  pingLimits();
   app.on('activate', showWindow);
 });
 
