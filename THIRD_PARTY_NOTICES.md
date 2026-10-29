@@ -10,6 +10,14 @@ Not open source. © Anthropic PBC. All rights reserved. Use is subject to Anthro
 - @anthropic-ai/claude-agent-sdk-darwin-arm64 0.3.308
 - @anthropic-ai/claude-agent-sdk-win32-x64 0.3.308
 
+## Codex CLI (OpenAI)
+
+The official Codex CLI is licensed under Apache-2.0. Model Loom bundles the pinned npm package and runs its native app-server without modifying the CLI executable. Its license is separate from Model Loom’s MIT license. Source and license: https://github.com/openai/codex. Model Loom is not made, endorsed or supported by OpenAI. Access to GPT models through a ChatGPT account depends on the account plan and OpenAI’s service terms.
+
+- @openai/codex 0.165.0 (Apache-2.0)
+- @openai/codex 0.165.0-darwin-arm64 (Apache-2.0)
+- @openai/codex 0.165.0-win32-x64 (Apache-2.0)
+
 ## Electron and Chromium
 
 Electron 44.9.3 (MIT), which includes Chromium and other open-source software. Their full license texts are in the app: Model Loom.app/Contents/Resources/LICENSE.electron.txt and LICENSES.chromium.html.

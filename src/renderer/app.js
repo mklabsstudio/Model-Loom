@@ -3729,6 +3729,7 @@
     $('license-app-unset').hidden = !unset;
     $('license-electron').textContent = electron.version;
     $('license-anthropic').replaceChildren(...packages.filter((p) => p.proprietary).map((p) => el('li', '', escapeHtml(`${p.name} ${p.version}`))));
+    $('license-codex').replaceChildren(...packages.filter((p) => p.name === '@openai/codex' || p.name.startsWith('@openai/codex-')).map((p) => el('li', '', escapeHtml(`${p.name} ${p.version} · ${p.license}`))));
     const open = packages.filter((p) => !p.proprietary);
     const counts = open.reduce((c, p) => ({ ...c, [p.license]: (c[p.license] || 0) + 1 }), {});
     $('license-summary').textContent = `${open.length} packages: ${Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([l, n]) => `${l} ${n}`).join(', ')}. Each keeps its own license; click one for its text.`;

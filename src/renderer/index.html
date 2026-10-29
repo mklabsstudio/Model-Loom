@@ -502,12 +502,17 @@
         <h3>Model Loom <span id="license-app-version" class="license-version"></span></h3>
         <p><span>License of Model Loom's own code:</span> <b id="license-app"></b></p>
         <p id="license-app-unset" class="hint" hidden>Not chosen yet. Before the code goes public, choose a license (MIT or Apache-2.0 are the usual ones), put its text in a LICENSE file and its name in package.json ("license"). Without one, nobody may legally use the published code.</p>
-        <p class="hint">Model Loom is an independent app. It is not made, endorsed or supported by Anthropic.</p>
+        <p class="hint">Model Loom is an independent app. It is not made, endorsed or supported by Anthropic or OpenAI.</p>
       </div>
       <div class="license-block">
         <h3>Claude Agent SDK and Claude Code</h3>
         <p data-i18n-html="license-anthropic">Not open source: © Anthropic PBC. All rights reserved. They are used under Anthropic's terms, not under Model Loom's license: the <a href="https://www.anthropic.com/legal/commercial-terms" target="_blank" rel="noreferrer">Commercial Terms of Service</a> and the <a href="https://code.claude.com/docs/en/legal-and-compliance" target="_blank" rel="noreferrer">legal agreements for Claude Code</a>. Model Loom installs them from npm as Anthropic publishes them and does not change them. Each user signs in with their own Anthropic API key, Claude plan or other provider; Model Loom does not resell or route anyone's usage.</p>
         <ul id="license-anthropic" class="license-names"></ul>
+      </div>
+      <div class="license-block">
+        <h3>Codex CLI (OpenAI)</h3>
+        <p>The official Codex CLI is licensed under Apache-2.0. Model Loom bundles the pinned npm package and runs its native app-server without modifying the CLI executable. Codex keeps its own license, separate from Model Loom's MIT license. See the <a href="https://github.com/openai/codex" target="_blank" rel="noreferrer">Codex source and license</a>. Access to GPT models through your ChatGPT account depends on your plan and OpenAI's service terms.</p>
+        <ul id="license-codex" class="license-names"></ul>
       </div>
       <div class="license-block">
         <h3>Electron and Chromium <span id="license-electron" class="license-version"></span></h3>
