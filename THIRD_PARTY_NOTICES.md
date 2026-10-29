@@ -1,6 +1,6 @@
 # Third-party notices
 
-Model Loom 0.1.8 is licensed under the MIT License (see LICENSE). It ships with the software below. Each part keeps its own license; the license of Model Loom's own code does not cover it.
+Model Loom 0.1.9 is licensed under the MIT License (see LICENSE). It ships with the software below. Each part keeps its own license; the license of Model Loom's own code does not cover it.
 
 ## Claude Agent SDK and Claude Code (Anthropic)
 
@@ -16,9 +16,9 @@ Electron 44.9.3 (MIT), which includes Chromium and other open-source software. T
 
 ## Open-source packages
 
-104 packages: MIT 91, ISC 7, Apache-2.0 2, BSD-3-Clause 2, Unlicense 1, BSD-2-Clause 1.
+107 packages: MIT 91, ISC 7, Apache-2.0 5, BSD-3-Clause 2, Unlicense 1, BSD-2-Clause 1.
 
-### @anthropic-ai/sdk 1.1.0
+### @anthropic-ai/sdk 1.3.0
 
 License: Apache-2.0 · https://github.com/anthropics/anthropic-sdk-typescript
 
@@ -322,6 +322,18 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+### @openai/codex 0.165.0
+
+License: Apache-2.0 · https://github.com/openai/codex
+
+### @openai/codex 0.165.0-darwin-arm64
+
+License: Apache-2.0 · https://github.com/openai/codex
+
+### @openai/codex 0.165.0-win32-x64
+
+License: Apache-2.0 · https://github.com/openai/codex
 
 ### @opentelemetry/api 1.10.0
 
@@ -1129,7 +1141,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### encodeurl 2.0.0
+### encodeurl 2.0.1
 
 License: MIT · pillarjs/encodeurl
 
@@ -1390,7 +1402,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### express-rate-limit 8.7.1
+### express-rate-limit 8.7.2
 
 License: MIT · https://github.com/express-rate-limit/express-rate-limit
 
@@ -1768,7 +1780,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### hono 4.13.13
+### hono 4.13.14
 
 License: MIT · https://hono.dev
 
@@ -1874,7 +1886,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### ip-address 10.7.4
+### ip-address 10.7.5
 
 License: MIT · https://github.com/beaugunderson/ip-address
 
@@ -1974,7 +1986,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### jose 6.2.13
+### jose 6.2.14
 
 License: MIT · https://github.com/panva/jose
 
@@ -2647,7 +2659,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### qs 6.16.1
+### qs 6.17.1
 
 License: BSD-3-Clause · https://github.com/ljharb/qs
 

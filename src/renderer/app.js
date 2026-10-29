@@ -48,11 +48,11 @@
     const session = newSessionView(created.id, { cwd: created.cwd, title, branch: branch || state.draft.git?.current, mode: state.draft.mode });
     session.thinking = state.draft.thinking;
     session.provider = created.provider;
-    session.sdkId = resume || null;
-    session.store = store;
+    session.sdkId = created.sdkSessionId || resume || null;
+    session.store = created.store ?? undefined;   // a chat carried to the other engine changes its store
     // An opened saved chat keeps the time of its last message; only new activity moves it up.
     if (time) session.lastActivity = time;
-    if (resume) await loadHistoryInto(session, resume);
+    if (resume) await loadHistoryInto(session, session.sdkId);
     activate(session.id);
     return session;
   }
@@ -86,7 +86,6 @@
       navIndex = navHistory.length - 1;
     }
     updateNav();
-    if (id) warming = null;               // the next new-chat screen warms the server again
     if (state.sessions.has(id)) state.sessions.get(id).unread = false;
     const session = active();
     $('messages').replaceChildren(session ? session.view : startView());
@@ -162,6 +161,7 @@
 
   function setStatus(session, status) {
     session.status = status;
+    if (!['starting', 'running', 'waiting'].includes(status)) clearImageGenerations(session);
     if (session.id === state.activeId) updateHeader();
     renderOpenList();
   }
@@ -782,31 +782,11 @@
       chips.append(branchChip);
     }
     view.append(chips);
-    view.append(warmNote());
     if (state.draft.branch) view.append(el('p', 'start-note', `A separate worktree is used for ⎇ ${escapeHtml(state.draft.branch)}, so your checkout of ${escapeHtml(git.current)} stays as it is.`));
     return view;
   }
 
-  // On the new-chat screen the model server reads this folder's system prompt and tools ahead of
-  // time (relay.js), so the first answer starts sooner. The note says how far that got.
-  let warming = null;
-  function warmNote() {
-    const note = el('p', 'warm-note');
-    const folder = state.draft.folder;
-    if (!folder) return note;
-    const provider = state.draft.provider;
-    if (warming?.folder !== folder || warming.provider !== provider) {
-      const current = { folder, provider, status: 'working' };
-      warming = current;
-      window.desk.warmServer(folder, provider).then((status) => {
-        if (warming === current) warming.status = status;
-        if (!active()) document.querySelector('.warm-note')?.replaceWith(warmNote());
-      });
-    }
-    const text = { working: 'Warming up the model…', ready: 'Model ready', warm: 'Model ready' }[warming.status];
-    if (text) note.innerHTML = `${warming.status === 'working' ? '<span class="spinner small"></span>' : '<span class="ready-dot"></span>'}${text}`;
-    return note;
-  }
+
 
   const folderName = (folder) => (folder ? folder.split('/').filter(Boolean).pop() : '');
   // Folder menus list this many recent folders; the rest are a Choose folder… away.
@@ -1137,7 +1117,9 @@
         if (stats && entry.time) stats.end = Math.max(stats.end, entry.time);
         if (stats && entry.response) stats.steps.add(entry.response);
         noteAssistant(session, entry.uuid, content);
-        for (const block of content || []) addCompletedBlock(session, block);
+        const notice = systemAnswer(entry.message, entry);
+        if (notice) addSystemAnswer(session, notice);
+        else for (const block of content || []) addCompletedBlock(session, block);
       } else if (entry.type === 'user' && typeof content === 'string' && content.startsWith(COMPACT_SUMMARY)) {
         // A compacted chat starts from its summary: folded, not shown as something the user wrote.
         closeTurn(session);
@@ -1350,16 +1332,16 @@
   }
 
   // Compress for AI (main.js chats:compress): a new chat for an AI with a smaller context window, its context a
-  // summary that AI writes part by part plus the newest turns. The AIs offered are those with a context window and
-  // their own server.
+  // summary that AI writes part by part plus the newest turns. Any AI can do it: one with its own server, Claude
+  // through its login, a GPT model through the ChatGPT account; a GPT chat can be compressed for Claude and back.
   const compressing = new Map();               // chat id → its title, while it is being compressed
   const contextOf = (provider) => state.settings.providers.find((p) => p.id === provider)?.limits?.contextWindow;
   // First the chat's own AI at its context window (its limit, what its server last refused at, or what the server
-  // says: main.js detectContext), then Custom context… (any AI with its own server and a window typed for this
-  // compression only), then the other AIs that have a context window set.
+  // says: main.js aiWindow), then Custom context… (any AI and a window typed for this compression only), then the
+  // other AIs.
   const chatAi = (entry) => {
     const id = entry.session?.provider || state.settings.chatProviders?.[entry.sdkId] || state.settings.activeProvider;
-    return state.settings.providers.find((p) => p.id === id && p.baseUrl);
+    return state.settings.providers.find((p) => p.id === id);
   };
   function compressForChatAi(entry) {
     const ai = chatAi(entry);
@@ -1368,17 +1350,17 @@
   }
   function compressTargets(entry) {
     const own = chatAi(entry);
-    const others = state.settings.providers.filter((p) => p.baseUrl && p.limits?.contextWindow && p.id !== own?.id);
+    const others = state.settings.providers.filter((p) => p.id !== own?.id);
     return [
       ...(own ? [{ label: 'For the selected model\'s context', detail: `${own.name}${own.limits?.contextWindow ? ` · ${shortTokens(own.limits.contextWindow)}` : ''}`, run: () => compressForChatAi(entry) }] : []),
       { label: 'Custom context…', run: () => openCompressDialog(entry, own?.id) },
       ...(others.length ? [{ separator: true }] : []),
-      ...others.map((p) => ({ label: p.name, detail: shortTokens(p.limits.contextWindow), run: () => compressEntry(entry, p.id) })),
+      ...others.map((p) => ({ label: p.name, detail: p.limits?.contextWindow ? shortTokens(p.limits.contextWindow) : '', run: () => compressEntry(entry, p.id) })),
     ];
   }
   function openCompressDialog(entry, provider) {
-    const servers = state.settings.providers.filter((p) => p.baseUrl);
-    if (!servers.length) return showToast('No AI has its own server address (Settings → AI).');
+    const servers = state.settings.providers;
+    if (!servers.length) return showToast('Add an AI first (Settings → AI).');
     const form = $('compress-form');
     form.elements.provider.replaceChildren(...servers.map((p) => new Option(p.name, p.id)));
     if (servers.some((p) => p.id === provider)) form.elements.provider.value = provider;
@@ -1458,7 +1440,7 @@
     if (shown) {
       const draft = state.draft.provider;
       state.draft.provider = provider;          // the new chat runs with the AI it was compressed for
-      const chat = await startSession({ resume: result.sessionId, title: view.title, cwd: entry.cwd, store: entry.store });
+      const chat = await startSession({ resume: result.sessionId, title: view.title, cwd: entry.cwd, store: result.store ?? undefined });
       state.draft.provider = draft;
       if (chat) chat.forkedFrom = sdkId;
       if (chat && !wasActive && state.sessions.has(before)) activate(before);
@@ -1482,7 +1464,8 @@
     view.pending.append(cancel);
   }
   // The fork shows in the list as soon as it exists; started from this window, it opens with the progress in it.
-  window.desk.onCompressProgress(async ({ sessionId, fork, step, total }) => {
+  window.desk.onHistoryChanged(() => refreshHistory());
+  window.desk.onCompressProgress(async ({ sessionId, fork, step, total, store }) => {
     const known = compressedForks.get(fork);
     const info = { source: sessionId, step, total, view: known?.view, cancelling: known?.cancelling };
     compressedForks.set(fork, info);
@@ -1493,7 +1476,7 @@
     const started = compressing.get(sessionId);
     if (started) {
       const view = newSessionView(`compress:${fork}`, { cwd: started.entry.cwd, title: `${started.title} (${providerName(started.provider)})`, mode: state.draft.mode });
-      Object.assign(view, { status: 'compressing', sdkId: fork, store: started.entry.store, provider: started.provider, forkedFrom: sessionId });
+      Object.assign(view, { status: 'compressing', sdkId: fork, store: store ?? undefined, provider: started.provider, forkedFrom: sessionId });
       info.view = view;
       activate(view.id);
       compressProgress(view, info);
@@ -1529,7 +1512,33 @@
       const tag = (name) => (new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(body)?.[1] || '').trim();
       return { id: tag('task-id'), status: tag('status'), summary: tag('summary'), note: tag('note'), output: tag('output-file') };
     });
-    return notes.length ? { notes, rest: text.replace(TASK_NOTE, '').replace(/<\/?system-reminder>/g, '').trim() } : null;
+    return notes.length ? { notes, rest: text.replace(TASK_NOTE, '').trim() } : null;
+  }
+
+  // Blocks wrapped around a message for the model (<system-reminder>, <pasted_content>, a slash command's echo and
+  // output): each folded under a title instead of raw tags in the bubble. A slash command shows as "/name args".
+  const SYSTEM_BLOCK = /<(system-reminder|pasted_content|local-command-stdout|local-command-stderr|command-name|command-message|command-args)\b[^>]*>([\s\S]*?)<\/\1>/g;
+  const BLOCK_TITLES = { 'system-reminder': 'System note', pasted_content: 'Pasted text', 'local-command-stdout': 'Command output', 'local-command-stderr': 'Command error' };
+  function systemBlocks(text) {
+    const blocks = [];
+    const command = {};
+    const rest = String(text || '').replace(SYSTEM_BLOCK, (_, tag, body) => {
+      const content = body.trim();
+      if (tag.startsWith('command-')) command[tag.slice('command-'.length)] = content;
+      else if (content) blocks.push({ tag, body: content });
+      return '';
+    }).trim();
+    const slash = command.name ? `${command.name.startsWith('/') ? '' : '/'}${command.name}${command.args ? ` ${command.args}` : ''}` : '';
+    return { blocks, rest: [slash, rest].filter(Boolean).join('\n\n') };
+  }
+
+  function systemBlock({ tag, body }) {
+    const lines = body.split('\n').length;
+    const summary = tag === 'pasted_content' ? `${lines} ${lines === 1 ? 'line' : 'lines'}` : body.replace(/\s+/g, ' ').slice(0, 120);
+    const item = el('details', 'task-notice system-block');
+    item.append(el('summary', '', `<span class="task-kind">${escapeHtml(BLOCK_TITLES[tag])}</span><span class="task-summary">${escapeHtml(summary)}</span>`));
+    item.append(el('div', 'task-notice-body', tag === 'pasted_content' || tag.startsWith('local-command') ? `<pre>${escapeHtml(body)}</pre>` : renderMarkdown(body)));
+    return item;
   }
 
   function addTaskNotices(session, { notes, rest }) {
@@ -1545,14 +1554,58 @@
       item.append(body);
       row.append(item);
     }
-    if (rest) row.append(el('div', 'task-notice-rest', renderMarkdown(rest)));
+    const extra = systemBlocks(rest);
+    row.append(...extra.blocks.map(systemBlock));
+    if (extra.rest) row.append(el('div', 'task-notice-rest', renderMarkdown(extra.rest)));
+    session.view.append(row);
+  }
+
+  // Claude Code marks a stopped turn with a user message "[Request interrupted by user]" (" for tool use" when a tool
+  // call was stopped): a status line, not a bubble the user wrote; anything after it goes on as the message.
+  const INTERRUPTED = /^\s*\[Request interrupted by user( for tool use)?\]\s*/;
+  function addInterrupted(session, toolUse) {
+    const row = el('div', 'msg task-notices');
+    row.append(el('div', 'interrupted', `<span class="task-status bad">Stopped</span><span class="task-kind">${toolUse ? 'Interrupted by you during a tool call' : 'Interrupted by you'}</span>`));
+    session.view.append(row);
+  }
+
+  // A message Claude Code writes itself instead of the model (a usage limit, "API Error: …"): a status line, not an
+  // answer with Copy and Fork. `flags`: the live event or the history entry (error, isApiErrorMessage).
+  function systemAnswer(message, flags = {}) {
+    if (!(flags.error || flags.isApiErrorMessage || message?.model === '<synthetic>')) return null;
+    const blocks = message?.content || [];
+    if (!blocks.length || blocks.some((block) => block.type !== 'text')) return null;
+    const text = blocks.map((block) => block.text).join('\n').trim();
+    if (!text) return null;
+    const limit = flags.error === 'rate_limit' || /\b(hit|reached) your\b.*\blimit\b|usage limit|rate limit/i.test(text);
+    const error = limit || !!flags.error || !!flags.isApiErrorMessage || /^API Error/i.test(text);
+    return { text, label: limit ? 'Limit' : error ? 'Error' : 'Note', bad: error };
+  }
+
+  function addSystemAnswer(session, { text, label, bad }) {
+    const row = el('div', 'msg task-notices');
+    row.append(el('div', 'interrupted', `<span class="task-status ${bad ? 'bad' : 'idle'}">${escapeHtml(label)}</span><span class="system-answer">${escapeHtml(text)}</span>`));
     session.view.append(row);
   }
 
   function addUserBubble(session, text, attachments, midTurn, time) {
+    const stopped = INTERRUPTED.exec(text || '');
+    if (stopped) {
+      addInterrupted(session, !!stopped[1]);
+      text = text.slice(stopped[0].length);
+      if (!text && !attachments.length) return;
+    }
     const tasks = !attachments.length && taskNotifications(text);
     if (tasks) return addTaskNotices(session, tasks);
-    // The skills this chat already gave the model (also from its history): pinned, not sent again.
+    const { blocks, rest } = systemBlocks(text);
+    // Only notes for the model, nothing the user wrote: a line each (none for an empty note), not a user bubble.
+    if (text && !rest && !attachments.length) {
+      if (!blocks.length) return;
+      const notes = el('div', 'msg task-notices');
+      notes.append(...blocks.map(systemBlock));
+      session.view.append(notes);
+      return;
+    }    // The skills this chat already gave the model (also from its history): pinned, not sent again.
     for (const item of attachments) if (item.kind === 'skill') (session.sentSkills ||= new Map()).set(item.id, item);
     const row = el('div', 'msg user');
     const bubble = el('div', 'bubble');
@@ -1561,9 +1614,14 @@
       for (const item of attachments) strip.append(attachmentChip(item));
       bubble.append(strip);
     }
-    if (text) {
-      bubble.append(el('div', 'bubble-text', renderMarkdown(text)));
+    if (rest) {
+      bubble.append(el('div', 'bubble-text', renderMarkdown(rest)));
       showProjectImages(session, bubble);
+    }
+    if (blocks.length) {
+      const folded = el('div', 'bubble-blocks');
+      folded.append(...blocks.map(systemBlock));
+      bubble.append(folded);
     }
     row.append(bubble);
     if (midTurn) row.append(el('div', 'note', 'Sent while working · picked up at the next step'));
@@ -1645,6 +1703,27 @@
     return `<span class="tool-lines">${lines.added ? `<span class="plus">+${lines.added}</span>` : ''}${lines.removed ? `<span class="minus">−${lines.removed}</span>` : ''}</span>`;
   }
 
+  const IMAGE_GENERATION_TOOL = /^(mcp__images__(generate|edit)_image|image_gen)$/;
+  function imageGenerationPending(session, card, input) {
+    if (session.replaying || session.stopping || card.imagePending) return;
+    const pending = el('div', 'image-generation-pending');
+    pending.setAttribute('role', 'status');
+    pending.setAttribute('aria-label', window.i18n.t('Generating image…'));
+    pending.setAttribute('aria-busy', 'true');
+    pending.append(el('span', 'image-generation-dots'));
+    const dimensions = /^(\d+)x(\d+)$/.exec(input?.size || '');
+    if (dimensions && Number(dimensions[1]) > 0 && Number(dimensions[2]) > 0) pending.style.aspectRatio = `${dimensions[1]} / ${dimensions[2]}`;
+    card.imagePending = pending;
+    card.after(pending);
+  }
+  function clearImageGeneration(card) {
+    card.imagePending?.remove();
+    card.imagePending = null;
+  }
+  function clearImageGenerations(session) {
+    for (const card of session.tools?.values() || []) clearImageGeneration(card);
+  }
+
   function addToolCard(session, block) {
     if (session.tools.has(block.id)) return session.tools.get(block.id);
     const card = el('details', 'tool running');
@@ -1655,6 +1734,7 @@
     card.dataset.tool = block.name;
     assistantGroup(session).append(card);
     session.tools.set(block.id, card);
+    if (IMAGE_GENERATION_TOOL.test(block.name)) imageGenerationPending(session, card, block.input);
     // The files this answer changes, for the summary under it (closeTurn); a failed edit is taken out again.
     const lines = toolLines(block.name, block.input);
     const edited = block.input?.[FILE_TOOLS[block.name]];
@@ -1684,11 +1764,11 @@
     card.classList.remove('running');
     card.classList.add(block.is_error ? 'failed' : 'done');
     if (block.is_error) session.turn?.edits?.delete(block.tool_use_id);
-    if (/^mcp__images__(generate|edit)_image$/.test(card.dataset.tool) && !block.is_error) {
+    if (IMAGE_GENERATION_TOOL.test(card.dataset.tool) && !block.is_error) {
       showGeneratedImages(session, card, text);
       if (!session.turn) startTurn(session);
       session.turn.images.push(...[...text.matchAll(/^- (.+?\.png) \(/gm)].map((m) => m[1]));
-    }
+    } else clearImageGeneration(card);
     if (/^mcp__media__(generate_video|generate_speech|audio_workflow)$/.test(card.dataset.tool) && !block.is_error) {
       const files = savedMedia(text);
       showGeneratedMedia(session, card, files);
@@ -1740,8 +1820,8 @@
         projectImages.set(key, window.desk.files.preview(session.cwd, file)
           .then((preview) => (preview?.kind === 'image' ? preview : null), () => null));
       }
+      // Filled even while the chat's view is not on screen (another chat open, history replay): the node is shown later.
       projectImages.get(key).then((preview) => {
-        if (!img.isConnected) return;
         if (!preview) {
           setTimeout(() => projectImages.delete(key), 2000);   // the file may appear later; not re-read on every frame
           img.replaceWith(el('span', 'md-image-missing', escapeHtml(`[image not found: ${file}]`)));
@@ -1786,7 +1866,7 @@
     if (!session?.cwd) return;
     for (const slot of node.querySelectorAll('.md-media[data-src]:not(.filled)')) {
       slot.classList.add('filled');
-      mediaPlayer(session, slot.dataset.src).then((player) => slot.isConnected && slot.replaceChildren(player));
+      mediaPlayer(session, slot.dataset.src).then((player) => slot.replaceChildren(player));
     }
   }
 
@@ -1811,10 +1891,12 @@
   // right after its row (also in a reopened chat, while the files exist), and open in the viewer on click.
   async function showGeneratedImages(session, card, text) {
     const files = [...text.matchAll(/^- (.+?\.png) \(/gm)].map((m) => m[1]);
-    if (!files.length) return;
+    if (!files.length) { clearImageGeneration(card); return; }
     for (const file of files) projectImages.delete(imageKey(session.cwd, file));
     const strip = el('div', 'generated-images');
-    card.after(strip);
+    // Keep the animation until a preview is available, then replace it in the same spot.
+    if (card.imagePending) card.imagePending.after(strip);
+    else card.after(strip);
     for (const file of files) {
       const preview = await window.desk.files.preview(session.cwd, file).catch(() => null);
       if (preview?.kind !== 'image') continue;
@@ -1826,7 +1908,10 @@
       figure.title = `${file}\nClick to view`;
       figure.append(img, el('figcaption', '', escapeHtml(file)));
       strip.append(figure);
+      clearImageGeneration(card);
     }
+    clearImageGeneration(card);
+    if (!strip.children.length) strip.remove();
     scrollToEnd();
   }
 
@@ -1868,13 +1953,14 @@
     card.variants = questions.map(() => new Set());   // "Variant N (file)" picked from an option that holds several files
     questions.forEach((q, index) => {
       const block = el('div', 'q-block');
-      block.append(el('div', 'q-top', `${q.header ? `<span class="q-header">${escapeHtml(q.header)}</span>` : ''}<span class="q-text">${escapeHtml(q.question)}</span>`));
+      block.append(el('div', 'q-top', `${q.header ? `<span class="q-header">${escapeHtml(q.header)}</span>` : ''}<span class="q-text">${escapeHtml(q.question)}</span>${q.multiSelect ? '<span class="q-multi">Choose one or more</span>' : ''}`));
+      block.classList.toggle('multi', q.multiSelect);
       const options = el('div', 'q-options');
       // Options with previews (generated images, video or audio) show them above the card, and the card's options
       // become one compact line each: images and videos as tiles (one row up to 3, two rows of 3 up to 6), audio as a
       // list of players. A tile picks its option; an option can hold several files (AskUserQuestion has 4 options
       // at most), and those are variants of their own, answered as "Variant N (file)". A player plays; its caption picks.
-      const gallery = q.options.some((o) => o.preview) ? el('div', 'q-gallery') : null;
+      const gallery = q.options.some((o) => o.preview) ? el('div', `q-gallery${q.multiSelect ? ' multi' : ''}`) : null;
       block.gallery = gallery;
       if (gallery) {
         card.galleries.push(gallery);
@@ -1979,10 +2065,6 @@
       block.append(options);
       card.append(block);
     });
-    // An optional comment goes with the picks (e.g. "Variant 2" + "a bit brighter"); "Other" would replace them.
-    const comment = Object.assign(el('input', 'q-comment'), { type: 'text', placeholder: 'Comment (optional)' });
-    comment.onkeydown = (event) => { if (event.key === 'Enter' && !card.querySelector('.q-send').disabled) card.querySelector('.q-send').click(); };
-    card.append(comment);
     const actions = el('div', 'q-actions');
     const send = el('button', 'primary small q-send', 'Send answer');
     const skip = el('button', 'ghost small q-skip', 'Skip');
@@ -2025,9 +2107,6 @@
       card.questions.forEach((q, i) => {
         answers[q.question] = [...[...card.picks[i]].map((label) => (label === '__other__' ? card.other[i].trim() : label)), ...card.variants[i]].join(', ');
       });
-      const comment = card.querySelector('.q-comment').value.trim().replace(/\s+/g, ' ');
-      const last = card.questions.at(-1).question;
-      if (comment) answers[last] += `${COMMENT_MARK}${comment}`;
       answer(answers);
     };
     card.querySelector('.q-skip').onclick = () => answer(null);
@@ -2038,7 +2117,7 @@
     scrollToEnd(true);
   }
 
-  // How the comment rides in the last answer, so any model reads it and a reopened chat shows it again.
+  // Older chats carried a comment in the last answer; it is cut off when such a chat is shown again.
   const COMMENT_MARK = ' — Comment: ';
 
   // Which options an answer names, and what was typed in "Other". A label may itself contain ", ", so an
@@ -2079,10 +2158,7 @@
       let chosen = pairs.find(([, question]) => question === q.question)?.[2];
       if (chosen === undefined) return;
       const mark = chosen.lastIndexOf(COMMENT_MARK);
-      if (mark >= 0) {
-        card.querySelector('.q-comment').value = chosen.slice(mark + COMMENT_MARK.length);
-        chosen = chosen.slice(0, mark);
-      }
+      if (mark >= 0) chosen = chosen.slice(0, mark);
       const block = card.querySelectorAll('.q-block')[i];
       // Variants picked from a tile come back as text; they are not something typed in Other.
       const variantAnswers = [...block.gallery?.querySelectorAll('.q-tile[data-answer]') || []].map((tile) => tile.dataset.answer);
@@ -2588,8 +2664,23 @@
     const { members, ...context } = usage;
     session.context = Number.isFinite(context.totalTokens) ? context : null;
     session.contextMembers = members || [];
+    knownWindows.delete(session.provider);
     if (session.id === state.activeId) renderContext();
     announce('desk:activity', session);
+  }
+
+  // The window the chat's AI last reported (saved by main.js), shown until the chat's own first answer.
+  const knownWindows = new Map();
+  function knownWindow() {
+    const provider = active()?.provider || state.draft.provider || state.settings?.activeProvider || '';
+    if (!knownWindows.has(provider)) {
+      knownWindows.set(provider, null);
+      window.desk.knownContext(provider).then((known) => {
+        knownWindows.set(provider, known);
+        renderContext();
+      }).catch(() => {});
+    }
+    return knownWindows.get(provider);
   }
 
   const shortTokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M` : n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
@@ -2604,6 +2695,35 @@
   state.usage = [];
   state.reported = [];
   const usageSources = [];          // more windows: functions that return them (e.g. a signed-in plan)
+  let codexResetBusy = false;
+  function codexResetControls(report) {
+    if (report?.source !== 'codex') return null;
+    const row = el('div', 'usage-resets');
+    const info = el('div', 'usage-resets-info');
+    const summary = report.resetCredits;
+    info.append(el('div', 'usage-resets-label', escapeHtml(window.i18n.t('Usage Limit Resets'))));
+    info.append(el('div', 'usage-other', escapeHtml(summary ? `${window.i18n.t('Available')}: ${summary.availableCount}` : window.i18n.t('Usage limit resets are currently unavailable.'))));
+    const expiry = Math.min(...(summary?.credits || []).map(c => c.expiresAt).filter(t => t > Date.now()));
+    if (Number.isFinite(expiry)) info.append(el('div', 'usage-other', escapeHtml(`${window.i18n.t('Next expiry')}: ${new Date(expiry).toLocaleString(document.documentElement.lang || [], { dateStyle: 'medium', timeStyle: 'short' })}`)));
+    const button = el('button', 'ghost small usage-reset-button', escapeHtml(window.i18n.t(codexResetBusy ? 'Applying…' : report.resetPending ? 'Check reset' : 'Use 1 reset')));
+    button.type = 'button';
+    button.disabled = codexResetBusy || (!report.resetPending && !(summary?.availableCount > 0));
+    button.onclick = async () => {
+      if (codexResetBusy) return;
+      codexResetBusy = true;
+      renderUsageTab();
+      if (!$('context-card').hidden) renderContextCard();
+      try {
+        const result = await window.desk.usage.codexReset();
+        if (result.cancelled) return;
+        const messages = { reset: 'Usage limits reset.', alreadyRedeemed: 'This reset was already applied.', nothingToReset: 'No usage limit is eligible for a reset.', noCredit: 'No usage limit resets are available.' };
+        showToast(window.i18n.t(result.error || messages[result.outcome] || 'Could not apply the usage limit reset. Please try again.'));
+      } catch { showToast(window.i18n.t('Could not confirm the reset. Try again to check the same request.')); }
+      finally { codexResetBusy = false; await refreshUsage(); }
+    };
+    row.append(info, button);
+    return row;
+  }
   async function refreshUsage() {
     [state.usage, state.reported] = await Promise.all([
       window.desk.usage?.status?.().catch(() => []) || [],
@@ -2616,6 +2736,10 @@
     if ($('settings-dialog').open && document.querySelector('.tab[data-tab="usage"].active')) renderUsageTab();
   }
   window.desk.usage?.onChanged?.(refreshUsage);
+  // Keep reset times and subscription quotas current even while the chat is idle.
+  setInterval(() => {
+    if (!document.hidden && state.settings?.providers.some(p => p.format === 'codex')) refreshUsage();
+  }, 60_000);
   const chatAis = () => {
     const provider = active()?.provider || state.draft.provider || state.settings?.activeProvider || '';
     if (!provider.startsWith(MULTI)) return [provider];
@@ -2639,7 +2763,12 @@
   }
   const chatUsage = () => {
     const ids = new Set(chatAis());
-    return limitWindows().filter((w) => ids.has(w.id));
+    const shared = new Set();
+    return limitWindows().filter(w => {
+      if (!ids.has(w.id) || (w.sharedWindow && shared.has(w.sharedWindow))) return false;
+      if (w.sharedWindow) shared.add(w.sharedWindow);
+      return true;
+    });
   };
   // "Resets in 3 hr 33 min", "Resets Sat 17:00", nothing used yet (Model Loom's own count), or never (a provider's).
   function resetsText(u) {
@@ -2688,7 +2817,8 @@
     }
     if (!usage) {
       ring.style.strokeDashoffset = `${circumference}`;
-      $('context-label').textContent = '';
+      const known = knownWindow();
+      $('context-label').textContent = known ? shortTokens(known.tokens) : '';
       $('context').className = 'context';
       return;
     }
@@ -2720,12 +2850,21 @@
         top.append(all);
       }
       head.push(top, ...windows.map((w) => usageRow(w, false)));
-      const notes = state.reported.find((r) => r.id === windows[0].id && r.source === windows[0].kind)?.notes || [];
+      const report = state.reported.find((r) => r.id === windows[0].id && r.source === windows[0].kind);
+      const notes = report?.notes || [];
       if (notes.length) head.push(el('div', 'usage-note', escapeHtml(notes.map((n) => window.i18n.t(n)).join(' · '))));
+      const resets = codexResetControls(report);
+      if (resets) head.push(resets);
     });
     // An AI with limits shows only its limits, at the ring and here; the context is for the chats without them.
     if (head.length) {
       card.replaceChildren(...head);
+      return;
+    }
+    const known = !usage && card.id === 'context-card' ? knownWindow() : null;
+    if (known) {
+      card.replaceChildren(el('div', 'context-figures', `<div><small>Total window</small><b>${shortTokens(known.tokens)}</b><span>${exactTokens(known.tokens)}</span></div>`),
+        el('div', 'context-foot', escapeHtml(window.i18n.t('Saved from the last use of this model; measured again with the first answer.'))));
       return;
     }
     if (!usage) {
@@ -2794,7 +2933,7 @@
     const list = $('usage-list');
     const windows = limitWindows();
     const sections = usageSections.flatMap((section) => section());
-    const limited = state.settings.providers.filter((p) => p.limits || windows.some((w) => w.id === p.id));
+    const limited = state.settings.providers.filter((p) => p.limits || windows.some((w) => w.id === p.id) || state.reported.some(r => r.id === p.id && r.notes?.length));
     if (!limited.length && !sections.length) {
       list.replaceChildren(el('p', 'hint', escapeHtml(window.i18n.t('No AI has limits yet. Set them in Settings → AI → Limits.'))));
       return;
@@ -2804,6 +2943,8 @@
       card.append(el('div', 'usage-card-name', escapeHtml(p.name)));
       for (const w of windows.filter((x) => x.id === p.id)) card.append(usageRow(w, false));
       const report = state.reported.find((r) => r.id === p.id);
+      const resets = codexResetControls(report);
+      if (resets) card.append(resets);
       if (!p.limits) {
         if (report?.notes?.length) card.append(el('div', 'usage-other', escapeHtml(report.notes.map((n) => window.i18n.t(n)).join(' · '))));
         return card;
@@ -2825,12 +2966,14 @@
   function handleEvent(session, event) {
     switch (event.type) {
       case 'system':
-        if (event.subtype === 'init') {
-          session.model = event.model;
-          session.slashCommands = event.slash_commands || [];
-          session.connectors = event.mcp_servers || [];
-          if (!session.sdkId) {
-            const before = `chat:${session.id}`;
+        if (event.subtype === 'init' || event.subtype === 'chat_replaced') {
+          if (event.subtype === 'init') {
+            session.model = event.model;
+            session.slashCommands = event.slash_commands || [];
+            session.connectors = event.mcp_servers || [];
+          }
+          if (session.sdkId !== event.session_id) {
+            const before = `chat:${session.sdkId || session.id}`;
             const after = `chat:${event.session_id}`;
             if (drafts[before]) {
               const text = drafts[before];
@@ -2844,6 +2987,7 @@
             if (shownDraftKey === before) shownDraftKey = after;
           }
           session.sdkId = event.session_id;
+          if ('store' in event) session.store = event.store ?? undefined;
           announce('desk:activity', session);
           if (session.status === 'starting') setStatus(session, 'running');
           updateHeader();
@@ -2873,6 +3017,12 @@
         // An API error comes as an assistant message Claude Code writes itself ("Prompt is too long", "API Error: 400 …").
         const said = event.message.content.map((block) => block.text || '').join(' ');
         if ((event.error || event.isApiErrorMessage || event.message.model === '<synthetic>') && isContextOverflow(said)) offerCompress(session, said);
+        const notice = systemAnswer(event.message, event);
+        if (notice) {
+          clearPending(session);
+          addSystemAnswer(session, notice);
+          break;
+        }
         for (const block of event.message.content) {
           if (block.type === 'tool_use') {
             addToolCard(session, block);
@@ -3364,6 +3514,7 @@
     const session = active();
     if (!session) return;
     session.stopping = true;
+    clearImageGenerations(session);
     $('status').textContent = 'Stopping';
     clearPending(session);
     window.desk.interrupt(session.id);
@@ -3420,7 +3571,7 @@
   }
   function updateAiSetup() {
     const providers = state.settings?.providers || [];
-    const none = !providers.length || (!providers.some((p) => p.baseUrl || p.apiKey) && state.claudeSignedIn === false);
+    const none = !providers.length || (!providers.some((p) => p.baseUrl || p.apiKey || p.format === 'codex') && state.claudeSignedIn === false);
     $('ai-setup').hidden = !none;
     $('ai-select').parentElement.hidden = none;
   }
@@ -3439,7 +3590,7 @@
       const option = el('option');
       option.value = p.id;
       option.textContent = p.name;
-      option.title = [p.baseUrl || 'No address', p.model].filter(Boolean).join(' · ');
+      option.title = [p.format === 'codex' ? 'Codex · ChatGPT account' : p.baseUrl || 'No address', p.model].filter(Boolean).join(' · ');
       return option;
     }));
     const multis = state.settings.providers.length > 1 ? state.settings.multis || [] : [];
@@ -3503,14 +3654,7 @@
       refreshUsage();
       return;
     }
-    // A chat larger than the new AI can see: offer a compressed copy for it instead.
-    const limit = contextOf(provider);
-    const used = session.context?.totalTokens;
-    if (limit && used > limit * 0.8 && session.sdkId && !compressing.has(session.sdkId)
-      && confirm(window.i18n.t(`This chat has about ${shortTokens(used)} tokens, and ${providerName(provider)} sees ${shortTokens(limit)}. Compress it into a new chat for that AI?\n\nThe AI summarizes the chat part by part; this chat stays as it is. Cancel switches this chat as it is.`))) {
-      renderAiSelect();
-      return compressEntry({ sdkId: session.sdkId, title: session.title, cwd: session.cwd, store: session.store }, provider);
-    }
+    $('ai-select').disabled = true;
     const result = await window.desk.switchProvider(session.id, provider);
     if (!result?.ok) {
       showToast(`Could not change the AI: ${result?.error || 'unknown error'}`);
@@ -3519,6 +3663,9 @@
     }
     session.provider = result.provider;
     session.model = '';
+    // Between GPT and Claude the chat goes on as the other engine's own chat: its id comes with its first event.
+    session.store = result.store ?? undefined;
+    renderAiSelect();
     updateHeader();
     refreshUsage();
     showToast(`This chat now uses ${providerName(provider)}`);
@@ -3547,7 +3694,6 @@
     $('new-skills-in-claude').checked = !!state.settings.newSkillsInClaude;
     form.elements.leanTools.checked = state.settings.leanTools !== false;
     form.elements.language.value = state.settings.language || 'en';
-    form.elements.warmCache.checked = state.settings.warmCache !== false;
     form.elements.claudeCodeChats.value = state.settings.claudeCodeChats === 'top' ? 'top' : 'bottom';
     // The field is the one place for the timeout: 10 minutes, Claude Code's own default, until changed here.
     form.elements.apiTimeoutMin.value = state.settings.apiTimeoutMin || 10;
@@ -3886,7 +4032,17 @@
     card.querySelector('[data-role="check-limits"]').onclick = checkLimits;
     const fill = () => {
       for (const name of ['name', 'model', 'baseUrl', 'apiKey', 'instructions']) card.elements[name].value = provider[name] || '';
-      card.elements.format.value = provider.format === 'openai' ? 'openai' : 'anthropic';
+      if (provider.format === 'codex') {
+        if (!card.elements.format.querySelector('option[value="codex"]')) {
+          const option = el('option');
+          option.value = 'codex';
+          option.textContent = window.i18n.t('Codex · ChatGPT account');
+          card.elements.format.append(option);
+        }
+        for (const name of ['baseUrl', 'apiKey', 'model', 'format']) card.elements[name].disabled = true;
+        for (const name of ['baseUrl', 'apiKey']) card.elements[name].closest('label').hidden = true;
+      }
+      card.elements.format.value = ['openai', 'codex'].includes(provider.format) ? provider.format : 'anthropic';
       card.elements.limitsOn.checked = !!provider.limits;
       for (const name of LIMITS) card.elements[name].value = provider.limits?.[name] || '';
       card.elements.usagePer.value = provider.limits?.usagePer || '';
@@ -3907,7 +4063,7 @@
       requestAnimationFrame(() => card.elements.maxOutput.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
     };
     card.querySelector('.ai-summary-name').textContent = provider.name || '';
-    card.querySelector('.ai-summary-detail').textContent = [(provider.baseUrl || 'No address').replace(/^https?:\/\//, ''), provider.model, provider.format === 'openai' && 'OpenAI API', provider.apiKey && 'key ✓', provider.instructions && 'instructions ✓', provider.limits && 'limits ✓'].filter(Boolean).join(' · ');
+    card.querySelector('.ai-summary-detail').textContent = [(provider.format === 'codex' ? 'Codex · ChatGPT account' : provider.baseUrl || 'No address').replace(/^https?:\/\//, ''), provider.model, provider.format === 'openai' && 'OpenAI API', provider.apiKey && 'key ✓', provider.instructions && 'instructions ✓', provider.limits && 'limits ✓'].filter(Boolean).join(' · ');
     const isDefault = !!provider.id && provider.id === state.settings.activeProvider;
     card.querySelector('[data-role="active-summary"]').hidden = !isDefault;
     const makeDefault = card.querySelector('[data-role="make-default"]');
@@ -3937,8 +4093,11 @@
     card.onsubmit = async (event) => {
       event.preventDefault();
       const values = Object.fromEntries(['name', 'model', 'baseUrl', 'apiKey', 'instructions', 'format'].map((name) => [name, card.elements[name].value.trim()]));
-      // Limits off, or all fields empty: No limit.
-      values.limits = card.elements.limitsOn.checked ? Object.fromEntries(LIMITS.map((name) => [name, card.elements[name].value.trim()])) : null;
+      // Limits off, or all fields empty: No limit. Limits without a form field (compactPercent) survive the save;
+      // form values win, and an emptied field drops the old value.
+      values.limits = card.elements.limitsOn.checked
+        ? { ...(provider.limits || {}), ...Object.fromEntries(LIMITS.map((name) => [name, card.elements[name].value.trim()])) }
+        : null;
       if (values.limits) Object.assign(values.limits, { usagePer: card.elements.usagePer.value || 1, usageUnit: card.elements.usageUnit.value, fromApi: card.elements.fromApi.checked });
       // The provider's limits stand in for Model Loom's own usage limit.
       if (values.limits?.fromApi) values.limits.usageLimit = '';
@@ -4011,7 +4170,134 @@
     $('ai-list').replaceChildren(...state.settings.providers.map((p) => aiCard(p)));
     updateMultiTab();
     showClaudeAccount();
+    showCodexAccount();
   }
+
+  // ChatGPT sign-in is owned by the bundled Codex process, including its localhost
+  // callback. The renderer receives account metadata only, never OAuth URLs or tokens.
+  let codexAccountState = { loggedIn: false, pending: false };
+  let codexAccountBusy = false;
+  let codexAccountRevision = 0;
+  let codexModelsRevision = 0;
+  let codexModelsSaving = false;
+  function closeCodexModels() {
+    ++codexModelsRevision;
+    $('codex-models').hidden = true;
+    $('codex-models-add').disabled = true;
+    $('codex-models-list').replaceChildren();
+  }
+  function syncCodexProviders(result) {
+    if (!result.settings) return;
+    state.settings = result.settings;
+    if (!providerName(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
+    showServer();
+    renderAiList();
+    renderMultiList();
+    renderAiSelect();
+  }
+  function renderCodexAccount(status = codexAccountState) {
+    codexAccountState = status;
+    const label = $('codex-account-state');
+    label.classList.toggle('on', !!status.loggedIn);
+    label.textContent = status.loggedIn
+      ? [window.i18n.t('Signed in'), status.email, status.plan].filter(Boolean).join(' · ')
+      : window.i18n.t(status.pending ? 'Complete sign-in in your browser…' : 'Not signed in');
+    $('codex-signin').hidden = !!status.loggedIn || !!status.pending;
+    $('codex-signout').hidden = !status.loggedIn;
+    $('codex-cancel').hidden = !status.pending;
+    $('codex-add-ai').hidden = !status.loggedIn;
+    for (const id of ['codex-signin', 'codex-signout', 'codex-cancel', 'codex-add-ai']) $(id).disabled = codexAccountBusy || codexModelsSaving;
+    if (!status.loggedIn) closeCodexModels();
+    $('codex-account-error').hidden = !status.error;
+    $('codex-account-error').textContent = status.error ? window.i18n.t(status.error) : '';
+  }
+  async function showCodexAccount() {
+    const revision = ++codexAccountRevision;
+    const status = await window.desk.codexAccount.status().catch(() => ({ error: 'Could not read the Codex account. Please try again.' }));
+    if (revision === codexAccountRevision && !codexAccountBusy) renderCodexAccount(status);
+  }
+  window.desk.codexAccount.onChanged(status => {
+    ++codexAccountRevision;
+    renderCodexAccount(status);
+    syncCodexProviders(status);
+  });
+  async function codexAccountAction(action) {
+    if (codexAccountBusy) return;
+    codexAccountBusy = true;
+    const revision = ++codexAccountRevision;
+    renderCodexAccount({ ...codexAccountState, error: '' });
+    try {
+      const result = await window.desk.codexAccount[action]();
+      const unchanged = revision === codexAccountRevision;
+      syncCodexProviders(result);
+      if (!unchanged) return;
+      if (result.error || result.ok === false) renderCodexAccount({ ...codexAccountState, error: result.error || 'ChatGPT sign-in failed or was cancelled. Please try again.' });
+      else if (result.status) renderCodexAccount(result.status);
+      else renderCodexAccount({ ...codexAccountState, pending: result.pending === true, error: '' });
+    } catch {
+      if (revision === codexAccountRevision) renderCodexAccount({ ...codexAccountState, error: 'Could not read the Codex account. Please try again.' });
+    } finally {
+      codexAccountBusy = false;
+      renderCodexAccount();
+    }
+  }
+  $('codex-signin').onclick = () => codexAccountAction('login');
+  $('codex-cancel').onclick = () => codexAccountAction('cancel');
+  $('codex-signout').onclick = () => codexAccountAction('logout');
+  $('codex-add-ai').onclick = async () => {
+    if (codexModelsSaving || !codexAccountState.loggedIn) return;
+    if (!$('codex-models').hidden) return closeCodexModels();
+    const revision = ++codexModelsRevision;
+    const list = $('codex-models-list');
+    $('codex-models').hidden = false;
+    $('codex-models-add').disabled = true;
+    list.replaceChildren(el('span', 'hint', escapeHtml(window.i18n.t('Loading models…'))));
+    const models = await window.desk.codexAccount.models().catch(() => ({ error: 'Could not get the model list from Codex.' }));
+    if (revision !== codexModelsRevision || !codexAccountState.loggedIn) return;
+    if (!Array.isArray(models)) return list.replaceChildren(el('span', 'error', escapeHtml(window.i18n.t(models.error || 'Could not get the model list from Codex.'))));
+    if (!models.length) return list.replaceChildren(el('span', 'hint', escapeHtml(window.i18n.t('Codex did not offer any models for this account.'))));
+    const taken = new Set(state.settings.providers.filter(p => p.format === 'codex').map(p => p.model));
+    const available = models.filter(model => !taken.has(model.value));
+    if (!available.length) return list.replaceChildren(el('span', 'hint', escapeHtml(window.i18n.t('All Codex models are already added.'))));
+    list.replaceChildren(...available.map(model => {
+      const label = el('label', 'claude-model');
+      const check = el('input');
+      check.type = 'checkbox';
+      check.value = model.value;
+      check.onchange = () => { $('codex-models-add').disabled = !list.querySelector('input:checked:not(:disabled)'); };
+      label.title = model.description || model.value;
+      label.append(check, el('span', 'claude-model-name', escapeHtml(model.name)),
+        el('span', 'claude-model-detail', escapeHtml([model.isDefault && window.i18n.t('Default'), model.description].filter(Boolean).join(' · '))));
+      return label;
+    }));
+  };
+  $('codex-models-cancel').onclick = () => { if (!codexModelsSaving) closeCodexModels(); };
+  $('codex-models-add').onclick = async () => {
+    if (codexModelsSaving || !codexAccountState.loggedIn) return;
+    const selected = [...$('codex-models-list').querySelectorAll('input:checked:not(:disabled)')].map(check => check.value);
+    if (!selected.length) return showToast('Tick the models to add');
+    codexModelsSaving = true;
+    $('codex-models-add').disabled = true;
+    $('codex-models-cancel').disabled = true;
+    renderCodexAccount();
+    try {
+      const result = await window.desk.codexAccount.addModels(selected);
+      if (result.error || !result.ok) {
+        showToast(window.i18n.t(result.error || 'Could not add the Codex models.'), { kind: 'warning' });
+        return;
+      }
+      closeCodexModels();
+      syncCodexProviders(result);
+      if (result.added?.length) showToast(`Added: ${result.settings.providers.filter(p => result.added.includes(p.id)).map(p => p.name).join(', ')}`);
+    } catch {
+      showToast('Could not add the Codex models.', { kind: 'warning' });
+    } finally {
+      codexModelsSaving = false;
+      $('codex-models-cancel').disabled = false;
+      $('codex-models-add').disabled = !codexAccountState.loggedIn || !$('codex-models-list').querySelector('input:checked:not(:disabled)');
+      renderCodexAccount();
+    }
+  };
 
   // Anthropic account (Settings → AI): shown once Claude Code is signed in - by `claude auth login` in the panel's
   // terminal (main.js notices it) or anywhere else with the same config. There is no sign-in button here: Model Loom
@@ -4056,7 +4342,7 @@
   };
   // Add models…: the models Claude Code offers the account, ticked to become AIs at once (one per model, named
   // after it). Models that already have an AI are shown ticked and greyed.
-  const claudeModelOf = (p) => (!p.baseUrl && p.format !== 'openai' ? p.model || 'default' : null);
+  const claudeModelOf = (p) => (!p.baseUrl && !['openai', 'codex'].includes(p.format) ? p.model || 'default' : null);
   $('claude-add-ai').onclick = async () => {
     const box = $('claude-models');
     if (!box.hidden) return (box.hidden = true);
@@ -4215,6 +4501,15 @@
       if (ruleChecks.length) {
         menu.append(el('hr'), el('span', 'multi-roles-heading', 'Rules for this AI'), ...ruleChecks.map((r) => r.label));
       }
+      // Override thinking: this AI always works at the chosen level; empty follows the chat's Thinking.
+      const thinking = el('select', 'multi-thinking');
+      for (const [level, text] of [['', 'As in the chat'], ['low', 'Thinking: Low'], ['medium', 'Thinking: Medium'], ['high', 'Thinking: High'], ['extra', 'Thinking: Extra']]) {
+        const option = el('option', '', text);
+        option.value = level;
+        thinking.append(option);
+      }
+      thinking.value = saved?.thinking || '';
+      menu.append(el('hr'), el('span', 'multi-roles-heading', 'Override thinking'), thinking);
       // Apply folds the menu once a role is chosen, so it no longer covers the other AIs.
       const apply = el('button', 'primary small', 'Apply');
       apply.type = 'button';
@@ -4230,10 +4525,11 @@
         roles: checks.filter((box) => box.checked).map((box) => box.value),
         custom: customCheck.checked ? custom.value.trim() : '',
         rules: ruleChecks.filter((r) => r.box.checked).map((r) => r.box.value),
+        thinking: thinking.value,
       });
       const update = () => {
         const { roles, rules } = value();
-        const names = [...roles.map(roleLabel), ...(customCheck.checked ? ['Custom'] : []), ...(rules.length ? [`${rules.length} ${rules.length === 1 ? 'rule' : 'rules'}`] : [])];
+        const names = [...roles.map(roleLabel), ...(customCheck.checked ? ['Custom'] : []), ...(rules.length ? [`${rules.length} ${rules.length === 1 ? 'rule' : 'rules'}`] : []), ...(thinking.value ? [thinking.selectedOptions[0].textContent] : [])];
         button.textContent = names.length ? names.join(', ') : 'Choose roles';
         button.disabled = !on.checked;
         row.classList.toggle('off', !on.checked);
@@ -4252,19 +4548,25 @@
         if (!menu.hidden) requestAnimationFrame(() => menu.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
       };
       for (const box of [...checks, ...ruleChecks.map((r) => r.box)]) box.onchange = update;
-      // One lead: Planning ticked here leaves the AI that had it, with a notice.
-      const planning = checks.find((box) => box.value === 'planning');
-      if (planning) planning.onchange = () => {
-        if (planning.checked) {
-          for (const other of rows) {
-            if (other.provider === provider || !other.planning?.checked) continue;
-            other.planning.checked = false;
-            other.update();
-            showToast(`Planning moved from ${other.provider.name} to ${provider.name}`, { kind: 'note' });
+      thinking.onchange = update;
+      // One lead, one code planner: Planning or Code planning ticked here leaves the AI that had it, with a notice.
+      const single = {};
+      for (const id of ['planning', 'code-planning']) {
+        const box = checks.find((check) => check.value === id);
+        if (!box) continue;
+        single[id] = box;
+        box.onchange = () => {
+          if (box.checked) {
+            for (const other of rows) {
+              if (other.provider === provider || !other.single[id]?.checked) continue;
+              other.single[id].checked = false;
+              other.update();
+              showToast(`${roleLabel(id)} moved from ${other.provider.name} to ${provider.name}`, { kind: 'note' });
+            }
           }
-        }
-        update();
-      };
+          update();
+        };
+      }
       customCheck.onchange = () => {
         update();
         if (customCheck.checked) {
@@ -4272,7 +4574,7 @@
           custom.focus();
         }
       };
-      const item = { row, provider, on, value, update, planning, lead: row.querySelector('.multi-lead') };
+      const item = { row, provider, on, value, update, single, lead: row.querySelector('.multi-lead') };
       rows.push(item);
       return item;
     };
@@ -4413,7 +4715,15 @@
       panel.classList.toggle('editing', open);
     };
 
+    // Creating works like editing: the list steps aside and only the name field is shown.
+    const showCreator = (open) => {
+      part('new-row').hidden = !open;
+      part('list').hidden = open;
+      panel.classList.toggle('creating', open);
+    };
+
     async function load() {
+      showCreator(false);
       showEditor(false);
       apply(await api.list());
     }
@@ -4474,11 +4784,12 @@
       if (apply(await api.save(editing.id, part('editor-text').value), `${editing.name} saved.`)) showEditor(false);
     };
     part('new').onclick = () => {
-      part('new-row').hidden = false;
+      showCreator(true);
+      message('');
       part('new-name').value = '';
       part('new-name').focus();
     };
-    part('new-cancel').onclick = () => { part('new-row').hidden = true; };
+    part('new-cancel').onclick = () => showCreator(false);
     // Any name works ("Writing tool", "Мій скіл"): the file is named by its slug (writing-tool, mii-skil).
     part('new-create').onclick = async () => {
       const name = part('new-name').value.trim();
@@ -4486,7 +4797,7 @@
       const slug = slugName(name);
       if (!slug) return message('Use letters or digits in the name.', true);
       if (apply(await api.create(slug))) {
-        part('new-row').hidden = true;
+        showCreator(false);
         openEditor({ id: idFor(slug), name: slug });
       }
     };
@@ -4524,7 +4835,7 @@
     const form = $('settings-form');
     const next = { ...state.settings };
     for (const name of ['permissionMode', 'envText']) next[name] = form.elements[name].value.trim();
-    for (const name of ['isolateConfig', 'claudeDefaults', 'leanTools', 'warmCache']) next[name] = form.elements[name].checked;
+    for (const name of ['isolateConfig', 'claudeDefaults', 'leanTools']) next[name] = form.elements[name].checked;
     next.language = form.elements.language.value;
     next.claudeCodeChats = form.elements.claudeCodeChats.value;
     const minutes = Number(form.elements.apiTimeoutMin.value);
@@ -4675,6 +4986,7 @@
   window.agentDesk = {
     active,
     openMenu,
+    addAttachments,
     rememberWidth,
     draft: () => state.draft,
     renderContextCard,

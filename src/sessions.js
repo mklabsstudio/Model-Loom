@@ -319,6 +319,8 @@ export function guardRepeats({ hint = '', onStop = () => {} } = {}) {
 
 const ASK_WITH_OPTIONS = '# Questions to the user\n'
   + 'When the user has to choose (between options, or yes/no before an action), ask with the AskUserQuestion tool, never as a list in your text. '
+  + 'Set multiSelect by the question: true when several options can apply together (features to add, files to keep, checks to run), '
+  + 'false when only one can be chosen (one approach, one variant, yes/no). '
   + 'A subagent or a Multi AI member cannot ask the user: when its result contains a question for the user, ask it yourself with AskUserQuestion. '
   + 'When the options are files you made (images, video or audio: "pick one of these 3"), put each file in its option\'s preview '
   + 'as a markdown image with its path relative to the project, e.g. ![](assets/img/cat-1.png) or ![](assets/audio/voice-1.mp3), '
@@ -334,11 +336,14 @@ export function sdkToolEnv(env) {
 
 export class AgentSession {
   // emit(event) receives every SDK message plus {type: 'permission_request' | 'ended' | 'error'}.
-  constructor({ id, cwd, env, model, permissionMode, thinking, tools, disallowedTools, resume, plugins, skills, sdkSettings, toolAccess, mcpServers, rules, toolPolicy, repeatHint, emit }) {
+  constructor({ id, cwd, env, model, permissionMode, thinking, fixedThinking, tools, disallowedTools, resume, plugins, skills, skillCatalog, sdkSettings, toolAccess, mcpServers, rules, toolPolicy, repeatHint, emit, queryFactory }) {
     this.id = id;
     this.cwd = cwd;
     this.emit = emit;
     this.permissionMode = permissionMode || 'default';
+    // The chat's thinking level; fixedThinking (a Multi AI lead's own level) is used instead when set.
+    this.thinking = thinking;
+    this.fixedThinking = THINKING[fixedThinking] ? fixedThinking : '';
     this.sdkSessionId = resume || null;
     this.pendingPermissions = new Map();
     this.pendingQuestions = new Map();
@@ -376,7 +381,8 @@ export class AgentSession {
       if (input.tool_name === 'TodoWrite' && Array.isArray(input.tool_input?.todos)) this.todos = input.tool_input.todos;
       return textCalls.toolRan();
     };
-    this.query = query({
+    const startThinking = THINKING[this.fixedThinking || thinking];
+    this.query = (queryFactory || query)({
       prompt: this.queue,
       options: {
         cwd,
@@ -386,12 +392,13 @@ export class AgentSession {
         permissionMode: this.permissionMode,
         // Make the composer mode available for a later switch without selecting it at launch.
         allowDangerouslySkipPermissions: true,
-        ...(THINKING[thinking] ? { effort: THINKING[thinking].effort, thinking: { type: 'enabled', budgetTokens: THINKING[thinking].budget } } : {}),
+        ...(startThinking ? { effort: startThinking.effort, thinking: { type: 'enabled', budgetTokens: startThinking.budget } } : {}),
         resume: resume || undefined,
         includePartialMessages: true,
         settingSources: ['user', 'project', 'local'],
         plugins,
         ...(skills ? { skills } : {}),
+        ...(skillCatalog ? { skillCatalog } : {}),
         ...(sdkSettings ? { settings: sdkSettings } : {}),
         ...(toolAccess ? { strictMcpConfig: true } : {}),
         mcpServers,
@@ -450,6 +457,7 @@ export class AgentSession {
       message: { role: 'user', content: images.length ? [...images, { type: 'text', text: body }] : body },
       parent_tool_use_id: null,
       session_id: this.sdkSessionId || '',
+      loomEpoch: this.sendEpoch,
     });
   }
 
@@ -475,6 +483,8 @@ export class AgentSession {
   async setThinking(level) {
     const target = THINKING[level];
     if (!target) return;
+    this.thinking = level;
+    if (this.fixedThinking) return;
     await this.query.setMaxThinkingTokens(target.budget);
     await this.query.applyFlagSettings({ effortLevel: target.effort }).catch(() => {});
   }
@@ -532,8 +542,8 @@ export class AgentSession {
   // `agent`: the Multi AI member asking (multi.js); the card names it.
   askPermission(toolName, input, { signal, toolUseID }, agent) {
     // The panel browser is the user's own view; its tools need no approval. Neither does handing a task to a
-    // Multi AI member: the member's own actions are asked here one by one.
-    if (toolName.startsWith('mcp__browser__') || toolName === 'mcp__multi__delegate' || toolName === 'mcp__tools__enable_tools') return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    // Multi AI member, or a coder's question to the Code planning AI: the member's own actions are asked here one by one.
+    if (toolName.startsWith('mcp__browser__') || toolName === 'mcp__multi__delegate' || toolName === 'mcp__planner__ask_code_planner' || toolName === 'mcp__tools__enable_tools') return Promise.resolve({ behavior: 'allow', updatedInput: input });
     const requestId = toolUseID || crypto.randomUUID();
     return new Promise((resolve) => {
       resolve.input = input;
@@ -553,7 +563,7 @@ export class AgentSession {
         if (message.type === 'result' && !message.is_error) {
           const continuation = this.toolAccess?.continuation();
           if (continuation) {
-            this.queue.push({ type: 'user', message: { role: 'user', content: continuation }, parent_tool_use_id: null, session_id: this.sdkSessionId || '' });
+            this.queue.push({ type: 'user', message: { role: 'user', content: continuation }, parent_tool_use_id: null, session_id: this.sdkSessionId || '', loomEpoch: this.sendEpoch });
             continue;
           }
         }

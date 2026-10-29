@@ -32,7 +32,6 @@ const DEFAULTS = {
   language: 'en',                      // interface language: en or a file in src/renderer/locales
   apiTimeoutMin: 10,                   // how long a chat waits for the model server's answer to one request (API_TIMEOUT_MS)
   claudeCodeChats: 'bottom',           // the Claude Code section of the chat list: 'top' (above your chats) or 'bottom'
-  warmCache: true,                     // read a folder's system prompt and tools on the server before the first message (relay.js)
   leanTools: true,                     // role-specific built-ins; optional MCP tools load on demand
   externalContext: [],                // explicitly selected external skills/agents (source paths), for when claudeDefaults is off
   newSkillsInClaude: false,           // true: Settings → Skills creates new skills in Claude Code's ~/.claude/skills, shared with Claude Code
@@ -151,6 +150,9 @@ export function cleanLimits(limits) {
     const value = tokenCount(limits[name]);
     if (Number.isFinite(value) && value > 0) clean[name] = value;
   }
+  // compactPercent: the share of the context window at which a GPT (codex) chat compacts; 1-100, anything else dropped.
+  const compactPercent = Math.round(Number(limits.compactPercent));
+  if (Number.isFinite(compactPercent) && compactPercent >= 1 && compactPercent <= 100) clean.compactPercent = compactPercent;
   // fromApi: the provider's own limits for the key are read and shown (main.js usage:reported, usage:check).
   if (limits.fromApi) clean.fromApi = true;
   if (clean.usageLimit) {
@@ -204,15 +206,18 @@ export function upsertProvider(settings, { id, name, baseUrl, apiKey, model, ins
     apiKey: (apiKey || '').trim(),
     model: (model || '').trim(),
     instructions: (instructions || '').trim(),   // added to the system prompt of this AI's chats only
-    // The server's API: 'anthropic' (/v1/messages, what Claude Code speaks) or 'openai' (/v1/chat/completions,
-    // translated by openai.js).
-    format: format === 'openai' ? 'openai' : 'anthropic',
+    // Server API, or 'codex' for the independent ChatGPT-account engine.
+    format: ['openai', 'codex'].includes(format) ? format : 'anthropic',
     limits: cleanLimits(limits),
   };
   if (!entry.limits) delete entry.limits;
   // An endpoint pasted as the address (https://openrouter.ai/api/v1/audio/speech) is kept as the API under it.
   entry.baseUrl = entry.baseUrl.replace(/\/+$/, '').replace(/\/(audio\/(speech|transcriptions|translations)|videos|images\/(generations|edits)|chat\/completions|completions|embeddings|responses|models|messages)$/, '');
   if (!entry.name) throw new Error('Give the AI a name.');
+  if (entry.format === 'codex') {
+    if (!entry.model) throw new Error('Choose a model from the Codex account.');
+    if (entry.baseUrl || entry.apiKey) throw new Error('Codex uses the ChatGPT account, without a server address or API key.');
+  }
   if (entry.format === 'openai' && !entry.baseUrl) throw new Error('An OpenAI-compatible AI needs its address (e.g. https://api.openai.com/v1).');
   if (entry.format === 'openai' && !entry.model) throw new Error('An OpenAI-compatible AI needs the model\'s name (e.g. gpt-5).');
   // An address saved as the model went to the server as the model's name (and, with no address, to Anthropic).
@@ -232,6 +237,27 @@ export function upsertProvider(settings, { id, name, baseUrl, apiKey, model, ins
   return { settings: { ...settings, providers, activeProvider: settings.activeProvider || entry.id }, id: entry.id };
 }
 
+// Add a whole picker selection in one settings write; model identity includes its engine.
+export function addCodexModels(settings, catalog, selected) {
+  if (!Array.isArray(selected) || !selected.length || selected.length > 500 || selected.some(value => typeof value !== 'string')) {
+    throw new Error('Tick the models to add');
+  }
+  const choices = new Map(catalog.map(model => [model.value, model]));
+  if (selected.some(value => !choices.has(value))) throw new Error('The Codex model list changed. Open Add models again.');
+  const taken = new Set(settings.providers.filter(p => p.format === 'codex').map(p => p.model));
+  let next = settings;
+  const added = [];
+  for (const value of new Set(selected)) {
+    if (taken.has(value)) continue;
+    const model = choices.get(value);
+    // GPT models compact at 80% of their window unless the user sets another compactPercent.
+    const result = upsertProvider(next, { name: model.name || value, model: value, format: 'codex', limits: { compactPercent: 80 } });
+    next = result.settings;
+    added.push(result.id);
+  }
+  return { settings: next, added };
+}
+
 // Adds or changes one Multi AI; an empty id adds a new one. Returns the settings to save.
 export function upsertMulti(settings, { id, name, members }) {
   const entry = {
@@ -244,6 +270,7 @@ export function upsertMulti(settings, { id, name, members }) {
         roles: [...new Set(m.roles || [])],
         custom: (m.custom || '').trim(),
         rules: [...new Set((m.rules || []).filter((id) => /^[A-Za-z0-9._-]+\.md$/.test(id)))],   // Rules-library files for this AI only
+        thinking: ['low', 'medium', 'high', 'extra'].includes(m.thinking) ? m.thinking : '',   // '' follows the chat's thinking
       })),
   };
   if (!entry.name) throw new Error('Give the Multi AI a name.');
@@ -251,6 +278,7 @@ export function upsertMulti(settings, { id, name, members }) {
   const empty = entry.members.find((m) => !m.roles.length && !m.custom && !m.rules.length);
   if (empty) throw new Error(`Give ${settings.providers.find((p) => p.id === empty.provider).name} a role or custom rules.`);
   if (entry.members.filter((m) => m.roles.includes('planning')).length > 1) throw new Error('Only one AI can have Planning: it leads the chat.');
+  if (entry.members.filter((m) => m.roles.includes('code-planning')).length > 1) throw new Error('Only one AI can have Code planning.');
   const multis = settings.multis || [];
   const exists = multis.some((m) => m.id === entry.id);
   return { settings: { ...settings, multis: exists ? multis.map((m) => (m.id === entry.id ? entry : m)) : [...multis, entry] }, id: entry.id };

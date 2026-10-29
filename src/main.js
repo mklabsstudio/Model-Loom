@@ -4,17 +4,25 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, protocol, safeStorage, session as electronSession, shell, Tray } from 'electron';
-import { forkSession, getSessionMessages, listSessions, query, renameSession, tagSession } from '@anthropic-ai/claude-agent-sdk';
-import { agentBaseUrl, setTemplateDir, warmUp } from './relay.js';
+import { forkSession, getSessionInfo, getSessionMessages, listSessions, query, renameSession, tagSession } from '@anthropic-ai/claude-agent-sdk';
+import { agentBaseUrl, setTemplateDir } from './relay.js';
 import { chatModelProblem, mediaKind, modelListing, openaiBaseUrl } from './openai.js';
 import { pacedBaseUrl, requestsToday, setPaceStore } from './pace.js';
 import { copyLegacyData, migrateLegacyKeys } from './migrate.js';
 import { AgentSession, claudeBinaryName } from './sessions.js';
-import { compressFile } from './compress.js';
+import { CodexAccount, codexAccountEnv } from './codex-account.js';
+import { CodexHistory, isCodexChat } from './codex-history.js';
+import { codexQueryFactory } from './codex-query.js';
+import { skillCatalog } from './codex-tools.js';
+import { CodexUsage } from './codex-usage.js';
+import { activeChain, compressFile, readChat } from './compress.js';
+import { codexItems, historyTokens, writeClaudeChat } from './transcript.js';
+import { fitChat } from './context-compression.js';
+import { deferredSession } from './deferred-session.js';
 import {
-  buildEnv, chatProviderId, knownProvider, limitEnv, limitsPrompt, loadSettings, multiById, parseEnvText, providerById, pruneMultis, saveSettings, upsertMulti, upsertProvider, withProvider,
+  addCodexModels, buildEnv, chatProviderId, knownProvider, limitEnv, limitsPrompt, loadSettings, multiById, parseEnvText, providerById, pruneMultis, saveSettings, upsertMulti, upsertProvider, withProvider,
 } from './settings.js';
-import { CUSTOM_TEMPLATE, MultiTeam, ROLES } from './multi.js';
+import { CUSTOM_TEMPLATE, MultiTeam, ROLES, ruleFits } from './multi.js';
 import { ImageTool } from './images.js';
 import { MediaTool } from './media.js';
 import {
@@ -46,6 +54,21 @@ const sessions = new Map();
 let settings;
 let window;
 let browser;
+let codexAccount;
+let codexRuntime;
+let codexHistory;
+const codexUsage = new CodexUsage({ client: () => getCodexAccount(), changed: () => usageChanged(),
+  attemptFile: () => path.join(app.getPath('userData'), 'codex-reset-attempt.json') });
+const getCodexHistory = () => codexHistory ||= new CodexHistory(path.join(app.getPath('userData'), 'codex-chats'));
+const getCodexRuntime = () => {
+  if (!codexRuntime) {
+    codexRuntime = new CodexAccount({ home: path.join(app.getPath('userData'), 'codex'), runtime: true });
+    codexRuntime.setMaxListeners(0); // Every open chat owns removable, thread-scoped listeners.
+    codexRuntime.on('limits', params => codexUsage.update(params));
+    codexRuntime.on('changed', status => codexUsage.accountChanged(status));
+  }
+  return codexRuntime;
+};
 
 const send = (channel, payload) => {
   if (window && !window.isDestroyed()) window.webContents.send(channel, payload);
@@ -284,7 +307,7 @@ ipcMain.handle('session:create', async (_event, { cwd, branch, permissionMode, t
   const id = crypto.randomUUID();
   const session = await createAgent({ id, cwd: folder, permissionMode, thinking, resume, store, provider });
   sessions.set(id, session);
-  return { id, cwd: folder, provider: session.provider };
+  return { id, cwd: folder, provider: session.provider, store: session.store ?? null, sdkSessionId: session.sdkSessionId };
 });
 
 // One SDK session with the chosen AI. Events of a session that was replaced (another AI took over
@@ -302,8 +325,17 @@ function paceNotice(ai, perMinute, ms) {
 
 const NO_KEY = 'agent-desk-no-key';
 
-async function providerRun(providerId, store, folder) {
-  const env = agentEnv(providerId);
+async function providerRun(providerId, store, folder, seed) {
+  if (providerById(settings, chatProviderId(settings, providerId))?.format === 'codex') {
+    const ai = providerById(settings, chatProviderId(settings, providerId));
+    const env = codexAccountEnv(path.join(app.getPath('userData'), 'codex'), { ...process.env, ...parseEnvText(settings.envText || '').vars, ...(folder ? folderVars(folder) : {}) });
+    for (const name of Object.keys(env)) if (/^ANTHROPIC_|^CLAUDE_CODE_OAUTH_TOKEN$/.test(name)) delete env[name];
+    if (settings.isolateConfig && !env.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = appConfigDir();
+    return { env, model: ai.model, limits: ai.limits || {}, contextInfo: { contextSource: 'native' },
+      refreshContextLimits: async () => ({ contextInfo: { contextSource: 'native' }, env: {} }),
+      queryFactory: codexQueryFactory({ client: getCodexRuntime(), history: getCodexHistory(), compactPercent: ai.limits?.compactPercent || 80, seed }) };
+  }
+  const env = { ...agentEnv(providerId), DISABLE_AUTO_COMPACT: '1' };
   if (folder) Object.assign(env, folderVars(folder));
   if (store !== undefined) {
     if (store) env.CLAUDE_CONFIG_DIR = store;
@@ -389,10 +421,29 @@ ipcMain.handle('environment:remove-preset', (_event, id) => {
   return { ok: true, settings };
 });
 
-async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, store, provider }) {
+async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, store, provider, forceCompression = false, prepareResume = false, signal }) {
+  const originalStore = store;
   const multi = multiById(settings, provider);
   const chosen = providerById(settings, chatProviderId(settings, provider));
-  const { env, model, limits, contextInfo, refreshContextLimits } = await providerRun(chosen?.id, resume ? store : undefined, folder);
+  if (resume && !prepareResume && !forceCompression) {
+    return deferredSession({
+      id, cwd: folder, provider: multi ? provider : chosen?.id || '', aiId: chosen?.id,
+      resume, store, permissionMode: permissionMode || settings.permissionMode,
+      thinking: thinking || settings.thinking,
+      limitsOf: () => providerById(settings, chosen?.id)?.limits,
+    });
+  }
+  const original = resume;
+  let seed = null;
+  let carried = null;
+  if (resume) {
+    const prepared = await prepareChatResume({ sessionId: resume, cwd: folder, store, ai: chosen, force: forceCompression, signal });
+    resume = prepared.resume;
+    store = prepared.store;
+    seed = prepared.seed;
+    if (prepared.changed) carried = { from: original, store: originalStore, cwd: folder };
+  }
+  const { env, model, limits, contextInfo, refreshContextLimits, queryFactory } = await providerRun(chosen?.id, resume ? store : undefined, folder, seed);
   const nameOf = (providerId) => settings.providers.find((p) => p.id === providerId)?.name || 'AI';
   const hasServer = (providerId) => !!settings.providers.find((p) => p.id === providerId)?.baseUrl;
   const memberCounted = new Map();   // API response id → the tokens already counted (a response arrives once per block)
@@ -415,6 +466,9 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
   const skills = claudeDefaults ? 'all' : runtime.skills;
   const knownSkills = [...runtime.skills, ...nativeSources.flatMap(source => source.skills.map(skill => skill.slash))];
   const claudeSkills = claudeDefaults ? listClaudeSkills({ configDir, cwd: folder }) : [];
+  // Codex does not load skills itself: its Skill tool gets the ones Claude Code would see (codex-tools.js).
+  const isCodex = (providerId) => providerById(settings, providerId)?.format === 'codex';
+  const catalog = () => skillCatalog(plugins, nativeSources);
   const nativeAgents = nativeSources.some(source => source.agents || source.agentItems?.length);
   const sdkSettings = claudeDefaults ? undefined : disabledExternalPlugins(configDir, folder);
   const outsideBrowsers = outsideBrowserTools({
@@ -439,13 +493,21 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
     cwd: folder,
     nameOf,
     modelOf: (providerId) => providerById(settings, providerId)?.model,
+    // What the lead may give a member with a brief: the enabled skills, and the enabled rules not already in every session.
+    library: () => ({
+      skills: listSkills().filter((s) => s.enabled),
+      rules: listRules().filter((r) => r.enabled && !alwaysOf('rules').includes(r.id)),
+    }),
+    ruleText: rulesText,
     // Members save their chats where the lead does, so a resumed Multi AI chat finds them again.
     // A member gets the shared rules like any session, then the rules chosen for it in the team.
     memberEnv: async (providerId) => {
       const run = await providerRun(providerId, env.CLAUDE_CONFIG_DIR || '', folder);
-      return { ...run, ...runtime, skills, sdkSettings, toolAccess: makeAccess(false),
+      // A ChatGPT member with Image generation draws with ChatGPT's own image generation (codex-query.js).
+      if (isCodex(providerId) && multi.members.find((m) => m.provider === providerId)?.roles?.includes('image')) run.env.MODEL_LOOM_NATIVE_IMAGES = '1';
+      return { ...run, ...runtime, skills, sdkSettings, toolAccess: makeAccess(false), ...(isCodex(providerId) ? { skillCatalog: catalog() } : {}),
         instructions: [providerById(settings, providerId)?.instructions, limitsPrompt(run.limits)].filter(Boolean).join('\n\n'),
-        rules: [rulesPrompt(alwaysOf('rules')), alwaysSkillsPrompt(alwaysOf('skills'), claudeSkills), rulesText(multi.members.find((m) => m.provider === providerId)?.rules)].filter(Boolean).join('\n\n'),
+        rules: [rulesPrompt(alwaysOf('rules'), ruleFits(multi, providerId)), alwaysSkillsPrompt(alwaysOf('skills'), claudeSkills), rulesText(multi.members.find((m) => m.provider === providerId)?.rules)].filter(Boolean).join('\n\n'),
       };
     },
     hasServer,
@@ -472,6 +534,9 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
     progress: (agent, text) => session.emit({ type: 'multi_progress', agent, text }),
     onRequest: (id, ok) => team?.countRequest(id, ok),
   }) : null;
+  // A ChatGPT chat draws with ChatGPT's own image generation (codex-query.js), unless its team has Image generation members.
+  const nativeImages = chosen?.format === 'codex' && !team?.imageMembers().length;
+  if (nativeImages) env.MODEL_LOOM_NATIVE_IMAGES = '1';
   const teamServer = team?.mcpServer();
   const leadDrop = team?.leadDisallowedTools() || [];
   function makeAccess(lead = true) {
@@ -488,9 +553,11 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
     };
     const pluginServers = claudeDefaults ? pluginMcpServers({ cwd: folder, configDir }) : {};
     const remote = configuredMcpServers({ cwd: folder, configDir, claudeJson: env.CLAUDE_CONFIG_DIR ? path.join(configDir, '.claude.json') : path.join(app.getPath('home'), '.claude.json') });
+    // A lead whose team has a member for the checks hands the browser work to it (multi.js checkerOf).
+    const browserGroup = !lead || !team || team.leadBrowser();
     return new ToolAccess({ servers: lead && teamServer ? { multi: teamServer } : {}, groups: {
-      browser: () => ({ servers: { browser: browser.mcpServer() }, names: ['navigate', 'read', 'click', 'type', 'screenshot'].map(name => `mcp__browser__browser_${name}`) }),
-      ...(lead && images ? { images: imageGroup(['generate_image']), image_edit: imageGroup(['edit_image']) } : {}),
+      ...(browserGroup ? { browser: () => ({ servers: { browser: browser.mcpServer() }, names: ['navigate', 'read', 'click', 'type', 'screenshot'].map(name => `mcp__browser__browser_${name}`) }) } : {}),
+      ...(lead && images && !nativeImages ? { images: imageGroup(['generate_image']), image_edit: imageGroup(['edit_image']) } : {}),
       ...(lead && media ? {
         video: mediaGroup(['generate_video']), speech: mediaGroup(['generate_speech', 'create_voice', 'list_voices']),
         transcription: mediaGroup(['transcribe_audio']), audio: mediaGroup(['audio_workflow']),
@@ -506,27 +573,41 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
   // A video takes many minutes.
   if (media && !env.MCP_TOOL_TIMEOUT) env.MCP_TOOL_TIMEOUT = String(2 * 60 * 60 * 1000);
   const session = new AgentSession({
+    queryFactory,
     id,
     cwd: folder,
     env,
     model,
     permissionMode: permissionMode || settings.permissionMode,
     thinking: thinking || settings.thinking,
+    fixedThinking: team?.lead.thinking,
     tools: settings.leanTools !== false ? roleTools(team?.lead, { lead: true, delegatedCode: leadDrop.includes('Bash'), agents: nativeAgents || external.some(item => item.kind === 'agent') }).filter(name => !leadDrop.includes(name)) : undefined,
     disallowedTools: [...leadDrop, ...outsideBrowsers],
     resume,
     plugins,
     skills: team ? team.leadSkills(skills, knownSkills) : skills,
+    ...(chosen?.format === 'codex' ? { skillCatalog: catalog() } : {}),
     sdkSettings,
     toolAccess,
     mcpServers: toolAccess.servers,
     // Provider instructions follow the shared rules; the team's routing contract comes last.
-    rules: [rulesPrompt(alwaysOf('rules')), alwaysSkillsPrompt(team ? team.leadSkills(alwaysOf('skills')) : alwaysOf('skills'), claudeSkills), chosen?.instructions, limitsPrompt(limits), team && rulesText(team.lead.rules), team && team.leadPrompt(), toolAccess.prompt()].filter(Boolean).join('\n\n'),
+    rules: [rulesPrompt(alwaysOf('rules'), team ? ruleFits(multi, team.lead.provider) : undefined), alwaysSkillsPrompt(team ? team.leadSkills(alwaysOf('skills')) : alwaysOf('skills'), claudeSkills), chosen?.instructions, limitsPrompt(limits), team && rulesText(team.lead.rules), team && team.leadPrompt(), toolAccess.prompt()].filter(Boolean).join('\n\n'),
     toolPolicy: team ? (input) => team.guardLeadTool(input) : undefined,
     repeatHint: team?.chatMembers().length ? 'If the next step belongs to a team member (code goes to the code member), hand it over now with mcp__multi__delegate and a complete brief.' : '',
     emit: (event) => {
-      if (sessions.has(id) && sessions.get(id) !== session) return;
-      if (event.type === 'system' && event.subtype === 'init') rememberChatProvider(event.session_id, session.provider);
+      if (sessions.has(id) && sessions.get(id) !== session) {
+        if (event.type === 'system' && event.subtype === 'init') session.pendingInit = event;
+        return;
+      }
+      if (event.type === 'system' && event.subtype === 'init') {
+        rememberChatProvider(event.session_id, session.provider);
+        if (carried && !carried.done && event.session_id !== carried.from) {
+          carried.done = true;
+          archiveChat(carried.from, carried.store, carried.cwd).then(() => send('history:changed'));
+        }
+      }
+      if (event.type === 'system' && event.subtype === 'init') event = { ...event, store: session.store ?? null };
+      if (event.type === 'result' || event.type === 'error' || event.type === 'ended') session.busy = false;
       send('session:event', { id, event });
       if (event.type === 'assistant') countSpent(session, event);
       // Claude Code says the plan's limits moved: the ring asks again.
@@ -550,23 +631,43 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
   session.provider = multi ? provider : chosen?.id || '';
   session.permissionMode = permissionMode || settings.permissionMode;
   session.thinking = thinking || settings.thinking;
-  session.store = store;
+  session.store = chosen?.format === 'codex' ? 'codex' : store;
+  session.carriedFrom = carried?.from;
+  if (seed) {
+    try { await session.query.initialize(); signal?.throwIfAborted(); }
+    catch (error) { session.close(); throw error; }
+  }
   return session;
 }
 
 // Moves a chat to another AI: the old process ends and a new one resumes the same saved chat, under
 // the same id, so the window keeps its view. A chat that has not started yet just changes AI.
 ipcMain.handle('session:provider', async (_event, { id, provider, permissionMode, thinking }) => {
+  if (chatOperations.has(id)) return { ok: false, error: 'This chat is already preparing its context.' };
   const old = sessions.get(id);
   if (!old) return { ok: false, error: 'The chat is not running.' };
   if (!settings.providers.some((p) => p.id === provider) && !multiById(settings, provider)) return { ok: false, error: 'This AI no longer exists.' };
-  const session = await createAgent({
-    id, cwd: old.cwd, provider, resume: old.sdkSessionId || undefined, store: old.store,
-    permissionMode: permissionMode || old.permissionMode, thinking: thinking || old.thinking,
-  });
+  // Between GPT (Codex) and Claude the chat is carried over into the other engine's own chat (createAgent).
+  const resume = old.sdkSessionId || old.carriedFrom || undefined;
+  let session;
+  try {
+    session = await withChatOperation(id, async (signal) => {
+      const next = await createAgent({
+        id, cwd: old.cwd, provider, resume, store: old.store, signal,
+        permissionMode: permissionMode || old.permissionMode, thinking: thinking || old.thinking,
+      });
+      if (signal.aborted) { next.close(); signal.throwIfAborted(); }
+      return next;
+    });
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+  if (sessions.get(id) !== old) { session.close(); return { ok: false, error: 'The chat was closed.' }; }
   sessions.set(id, session);
   old.close();
-  return { ok: true, provider: session.provider };
+  if (session.pendingInit) { session.emit(session.pendingInit); session.pendingInit = null; }
+  publishChatIdentity(session);
+  return { ok: true, provider: session.provider, store: session.store ?? null, sdkSessionId: session.sdkSessionId };
 });
 
 // The AI list (Settings → AI). Every call returns the settings, or { error }.
@@ -652,6 +753,26 @@ function addSpent(sdkId, tokens) {
     const entries = Object.entries(chatUsage).slice(-2000);
     fs.writeFileSync(usageFile(), JSON.stringify(Object.fromEntries(entries)));
   }, 1000);
+}
+// The context window each AI's model last reported, kept across restarts (context-windows.json): a chat shows it
+// before its first request, and the first answer measures it again and saves it when it changed.
+const windowsFile = () => path.join(app.getPath('userData'), 'context-windows.json');
+let knownWindows = null;
+const windowKey = (ai) => `${ai.id}|${ai.model || ''}`;
+function knownWindow(ai) {
+  if (!knownWindows) {
+    try { knownWindows = JSON.parse(fs.readFileSync(windowsFile(), 'utf8')); } catch { knownWindows = {}; }
+  }
+  return ai ? knownWindows[windowKey(ai)] || null : null;
+}
+function saveWindow(ai, usage) {
+  const tokens = Number(usage?.rawMaxTokens || usage?.maxTokens);
+  if (!ai || !(tokens > 0)) return;
+  const saved = knownWindow(ai);
+  const source = usage.contextSource || null;
+  if (saved?.tokens === tokens && saved.source === source) return;
+  knownWindows[windowKey(ai)] = { tokens, source };
+  fs.writeFileSync(windowsFile(), JSON.stringify(knownWindows));
 }
 // Usage limits (Settings → AI → Limits → Usage limit): the tokens all chats with an AI spent, its Multi AI work
 // included, in the current window. A window starts with the first request after the last one ended and lasts
@@ -745,18 +866,19 @@ const limitReporters = [
 ];
 // The signed-in Anthropic account's plan: for an AI that goes through Claude Code's own sign-in (no address, no key).
 limitReporters.push({
-  source: 'claude', name: 'Claude', test: (ai) => !ai.baseUrl && !ai.apiKey && ai.format !== 'openai',
+  source: 'claude', name: 'Claude', test: (ai) => !ai.baseUrl && !ai.apiKey && !['openai', 'codex'].includes(ai.format),
   read: async (ai, fresh) => {
     if (fresh && planCache) planCache.at = 0;
     const plan = await claudePlanLimits();
     const name = plan.plan ? `${plan.plan[0].toUpperCase()}${plan.plan.slice(1)}` : '';
-    return plan.available ? { title: name ? `Plan usage limits · ${name}` : 'Plan usage limits', windows: plan.windows, notes: [] } : null;
+    return plan.available ? { title: ['Claude', 'Plan usage limits', name].filter(Boolean).join(' · '), windows: plan.windows, notes: [] } : null;
   },
 });
 const reporterOf = (ai) => limitReporters.find((r) => r.test(ai));
+limitReporters.push({ source: 'codex', name: 'ChatGPT', test: ai => ai.format === 'codex', read: (_ai, fresh) => codexUsage.read(fresh) });
 ipcMain.handle('usage:reported', async () => {
   // An AI on the signed-in Anthropic account shows the plan always, as Claude Code does; others when asked to.
-  const ais = settings.providers.filter((ai) => reporterOf(ai) && (ai.limits?.fromApi || reporterOf(ai).source === 'claude'));
+  const ais = settings.providers.filter((ai) => reporterOf(ai) && (ai.limits?.fromApi || ['claude', 'codex'].includes(reporterOf(ai).source)));
   const reports = await Promise.all(ais.map(async (ai) => {
     const reporter = reporterOf(ai);
     return { id: ai.id, name: ai.name, source: reporter.source, title: `${ai.name} · ${reporter.name}`, ...(await reporter.read(ai)) };
@@ -806,6 +928,21 @@ ipcMain.handle('usage:check', async (_event, values) => {
 });
 
 // Model Loom's own count for each AI with a usage limit or a limit of requests a day (pace.js).
+ipcMain.handle('usage:codex-reset', async event => {
+  if (!window || event.sender !== window.webContents) return { ok: false, error: 'Account access is only available in the main window.' };
+  return codexUsage.consumeReset(async ({ retry }) => {
+    const uk = settings.language === 'uk';
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'question', title: 'Codex · ChatGPT',
+      message: uk ? (retry ? 'Перевірити попереднє скидання лімітів?' : 'Використати одне скидання лімітів?') : (retry ? 'Check the previous usage limit reset?' : 'Use one Usage Limit Reset?'),
+      detail: uk ? (retry ? 'Попередній запит міг завершитися. Застосунок перевірить його повторно без витрачання ще одного скидання.' : 'Буде витрачено одне зароблене скидання для доступних лімітів Codex. Скасувати цю дію неможливо. Ліміти спільні для моделей цього облікового запису ChatGPT.') : (retry ? 'The previous request may have completed. This checks the same request without spending another reset.' : 'This spends one earned reset for eligible Codex usage limits. This cannot be undone. Limits are shared across models on this ChatGPT account.'),
+      buttons: uk ? ['Скасувати', retry ? 'Перевірити' : 'Використати 1 скидання'] : ['Cancel', retry ? 'Check reset' : 'Use 1 reset'],
+      defaultId: 0, cancelId: 0, noLink: true,
+    });
+    return response === 1;
+  });
+});
+
 ipcMain.handle('usage:status', () => settings.providers
   .map((p) => ({ id: p.id, name: p.name, ...usageOf(p.id), ...(p.limits?.requestsPerDay ? { requests: { ...requestsToday(p.id), limit: p.limits.requestsPerDay } } : {}) }))
   .filter((u) => u.limit || u.requests));
@@ -844,19 +981,87 @@ function countSpent(session, event) {
     session.interrupt().catch(() => {});
   }
 }
-ipcMain.handle('session:send', (_event, { id, text, attachments }) => {
-  const session = sessions.get(id);
-  const budget = session?.limitsOf?.()?.chatBudget;
-  if (session?.sdkSessionId && budget && spentOf(session.sdkSessionId) >= budget) return budgetNotice(session, budget, true);
-  const over = session && overUsage(session.aiId);
-  if (over) return limitNotice(session, usageText(providerById(settings, session.aiId)?.name || 'This AI', over), true);
-  if (session) {
-    session.overBudget = false;
-    session.overUsage = false;
+function publishChatIdentity(session) {
+  if (!session.deferred && session.sdkSessionId) send('session:event', { id: session.id, event: {
+    type: 'system', subtype: 'chat_replaced', session_id: session.sdkSessionId, store: session.store ?? null,
+  } });
+}
+const chatOperations = new Map();
+async function withChatOperation(id, work) {
+  if (chatOperations.has(id)) throw new Error('This chat is already preparing its context.');
+  const controller = new AbortController();
+  chatOperations.set(id, controller);
+  try { return await work(controller.signal); }
+  finally { if (chatOperations.get(id) === controller) chatOperations.delete(id); }
+}
+ipcMain.handle('session:send', async (_event, { id, text, attachments }) => {
+  try {
+    return await withChatOperation(id, async (signal) => {
+      let session = sessions.get(id);
+      const budget = session?.limitsOf?.()?.chatBudget;
+      if (session?.sdkSessionId && budget && spentOf(session.sdkSessionId) >= budget) return budgetNotice(session, budget, true);
+      const over = session && overUsage(session.aiId);
+      if (over) return limitNotice(session, usageText(providerById(settings, session.aiId)?.name || 'This AI', over), true);
+      if (!session) throw new Error('The chat is not running.');
+      const compactCommand = /^\s*\/compact(?:\s|$)/.test(text || '');
+      if (compactCommand && session.busy) throw new Error('Wait for the answer to finish before compressing.');
+      if (compactCommand && !session.sdkSessionId) throw new Error('The chat has no history to compress.');
+      if (session.deferred) {
+        const next = await createAgent({
+          id, cwd: session.cwd, provider: session.provider, resume: session.sdkSessionId,
+          store: session.store, permissionMode: session.permissionMode, thinking: session.thinking,
+          prepareResume: true, forceCompression: compactCommand, signal,
+        });
+        if (signal.aborted || sessions.get(id) !== session) { next.close(); throw new Error('Context preparation cancelled.'); }
+        sessions.set(id, next);
+        session.close();
+        session = next;
+        if (session.pendingInit) { session.emit(session.pendingInit); session.pendingInit = null; }
+        publishChatIdentity(session);
+        if (compactCommand) {
+          send('session:event', { id, event: { type: 'result', subtype: 'success', is_error: false, result: 'Chat context compressed with Model Loom.' } });
+          return { ok: true };
+        }
+      }
+      if (!session.busy && session.sdkSessionId) {
+        const usage = await session.contextUsage().catch(() => null);
+        const ai = providerById(settings, session.aiId);
+        const window = usage?.maxTokens || await aiWindow(ai);
+        const extra = Math.ceil(String(text || '').length / 3) + (attachments || []).filter((item) => item.kind === 'image').length * 1600;
+        if (!compactCommand && window && extra >= window * 0.65) throw new Error('This message is too large for the selected AI. Split it into smaller messages.');
+        const savedFile = !usage && !isCodexChat(session.sdkSessionId) ? findChatFile(session.store, session.sdkSessionId) : null;
+        const used = usage?.totalTokens ?? (isCodexChat(session.sdkSessionId)
+          ? historyTokens(getCodexHistory().read(session.sdkSessionId)?.messages || [])
+          : savedFile ? historyTokens(activeChain(readChat(savedFile))) : 0);
+        const threshold = Math.min(ai?.limits?.compactPercent || 80, 80) / 100;
+        if (compactCommand || (window && used + extra >= window * threshold)) {
+          send('session:event', { id, event: { type: 'multi_progress', agent: 'Model Loom', text: 'Compressing chat context…' } });
+          const next = await createAgent({ id, cwd: session.cwd, provider: session.provider, resume: session.sdkSessionId,
+            store: session.store, permissionMode: session.permissionMode, thinking: session.thinking, forceCompression: true, signal });
+          if (signal.aborted || sessions.get(id) !== session) { next.close(); throw new Error('Context preparation cancelled.'); }
+          sessions.set(id, next);
+          session.close();
+          session = next;
+          if (session.pendingInit) { session.emit(session.pendingInit); session.pendingInit = null; }
+          publishChatIdentity(session);
+        }
+      }
+      signal.throwIfAborted();
+      if (compactCommand) {
+        send('session:event', { id, event: { type: 'result', subtype: 'success', is_error: false, result: 'Chat context compressed with Model Loom.' } });
+        return { ok: true };
+      }
+      session.overBudget = false;
+      session.overUsage = false;
+      session.busy = true;
+      return session.send(text, attachments);
+    });
+  } catch (error) {
+    send('session:event', { id, event: { type: 'result', subtype: 'error', is_error: true, result: error.message } });
+    return { ok: false, error: error.message };
   }
-  return session?.send(text, attachments);
 });
-ipcMain.handle('session:interrupt', (_event, { id }) => sessions.get(id)?.interrupt());
+ipcMain.handle('session:interrupt', (_event, { id }) => { chatOperations.get(id)?.abort(); return sessions.get(id)?.interrupt(); });
 ipcMain.handle('session:mode', (_event, { id, mode }) => {
   const session = sessions.get(id);
   if (!session) throw new Error('The chat is not running.');
@@ -891,19 +1096,13 @@ ipcMain.handle('app:login-item', (_event, { on } = {}) => {
   return app.getLoginItemSettings().openAtLogin;
 });
 
-// New-chat screen: have the model server read the folder's system prompt and tools ahead of time
-// (off in Settings → General). The warm-up speaks the Anthropic API, so not for an OpenAI-compatible AI.
-ipcMain.handle('server:warm', async (_event, { cwd, provider }) => {
-  if (settings.warmCache === false) return 'off';
-  if (providerById(settings, chatProviderId(settings, provider))?.format === 'openai') return 'unsupported';
-  const env = agentEnv(provider);
-  if (!env.ANTHROPIC_BASE_URL || !cwd) return 'unsupported';
-  return warmUp(env.ANTHROPIC_BASE_URL, cwd, env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY);
-});
+// Compatibility for older renderers: opening a view never warms a model.
+ipcMain.handle('server:warm', async () => 'off');
 
 // Answers within a few seconds whether the model server takes requests, so the chat can say
 // "Thinking" right after sending instead of looking frozen until the first token.
 ipcMain.handle('server:check', async (_event, { provider } = {}) => {
+  if (providerById(settings, chatProviderId(settings, provider))?.format === 'codex') return { ok: true, skipped: true };
   const env = buildEnv(withProvider(settings, chatProviderId(settings, provider)));
   const base = env.ANTHROPIC_BASE_URL;
   if (!base) return { ok: true, skipped: true };
@@ -926,9 +1125,12 @@ ipcMain.handle('session:context', async (_event, { id }) => {
   const session = sessions.get(id);
   if (!session) return null;
   const usage = await session.contextUsage().catch(() => null);
+  saveWindow(settings.providers.find((p) => p.id === session.aiId), usage);
   return session.team ? { ...usage, members: session.team.contextUsage(usage) } : usage;
 });
+ipcMain.handle('context:known', (_event, { provider }) => knownWindow(settings.providers.find((p) => p.id === chatProviderId(settings, provider))));
 ipcMain.handle('session:close', (_event, { id }) => {
+  chatOperations.get(id)?.abort();
   sessions.get(id)?.close();
   sessions.delete(id);
 });
@@ -1176,11 +1378,55 @@ const claudeStatus = () => new Promise((resolve) => {
   });
 });
 ipcMain.handle('claude:status', () => claudeStatus());
+// The bundled Codex owns OAuth, callback handling, refresh and native keyring storage.
+// Expose fixed account operations only, never arbitrary RPC or token-bearing responses.
+function getCodexAccount() {
+  if (!codexAccount) {
+    codexAccount = new CodexAccount({
+      home: path.join(app.getPath('userData'), 'codex'),
+      openExternal: url => shell.openExternal(url),
+    });
+    codexAccount.on('changed', status => {
+      codexUsage.accountChanged(status);
+      send('codex:account-changed', status);
+    });
+    codexAccount.on('limits', params => codexUsage.update(params));
+  }
+  return codexAccount;
+}
+for (const [channel, method] of [['status', 'status'], ['login', 'login'], ['cancel', 'cancel'], ['logout', 'logout'], ['models', 'models']]) {
+  ipcMain.handle(`codex:${channel}`, async event => {
+    if (!window || event.sender !== window.webContents) return { ok: false, error: 'Account access is only available in the main window.' };
+    try {
+      const result = await getCodexAccount()[method]();
+      if (method !== 'logout' || !result.ok) return result;
+      const codexIds = new Set(settings.providers.filter(p => p.format === 'codex').map(p => p.id));
+      for (const [id, session] of sessions) {
+        if (codexIds.has(session.aiId)) { session.close(); sessions.delete(id); }
+        else if (session.team) session.team.abort();
+      }
+      codexRuntime?.close();
+      const removed = removeAccountAis(p => p.format === 'codex');
+      send('codex:account-changed', { ...result.status, settings, removed });
+      return { ...result, settings, removed };
+    }
+    catch (error) { return { ok: false, loggedIn: false, error: error.message }; }
+  });
+}
+ipcMain.handle('codex:add-models', async (event, selected) => {
+  if (!window || event.sender !== window.webContents) return { error: 'Account access is only available in the main window.' };
+  try {
+    const catalog = await getCodexAccount().models();
+    const result = addCodexModels(settings, catalog, selected);
+    settings = saveSettings(result.settings);
+    return { ok: true, settings, added: result.added };
+  } catch (error) { return { error: error.message }; }
+});
 // Signed out: the AIs that went through the account (no address, no key: the ones Add models… makes) cannot answer
 // any more, so they leave the list, with the Multi AI teams they broke up; the default moves to an AI still there.
-const accountAi = (p) => !p.baseUrl && !p.apiKey && p.format !== 'openai';
-function removeAccountAis() {
-  const providers = settings.providers.filter((p) => !accountAi(p));
+const accountAi = (p) => !p.baseUrl && !p.apiKey && !['openai', 'codex'].includes(p.format);
+function removeAccountAis(matches = accountAi) {
+  const providers = settings.providers.filter((p) => !matches(p));
   if (providers.length === settings.providers.length) return 0;
   const removed = settings.providers.length - providers.length;
   const next = { ...settings, providers, multis: pruneMultis(settings.multis, providers) };
@@ -1523,6 +1769,7 @@ ipcMain.handle('history:all', async () => {
       add('', info, cwd);
     }
   }, '');
+  all.push(...getCodexHistory().list());
   // A fork stays with the chat it was made from: a fork of a Claude Code chat used here copies that chat's
   // "entrypoint", and would otherwise move to the Claude Code section, away from its parent, until it runs here.
   const byId = new Map(all.map((info) => [info.sessionId, info]));
@@ -1544,12 +1791,29 @@ const setList = (name, id, on) => {
   settings = saveSettings({ ...settings, [name]: on ? [id, ...ids] : ids });
   return settings[name];
 };
-ipcMain.handle('chats:rename', (_event, { sessionId, title, cwd, store }) => withConfigDir(() => renameSession(sessionId, title, { dir: cwd }), store));
+ipcMain.handle('chats:rename', (_event, { sessionId, title, cwd, store }) => isCodexChat(sessionId) ? getCodexHistory().update(sessionId, { title }) : withConfigDir(() => renameSession(sessionId, title, { dir: cwd }), store));
 ipcMain.handle('chats:archive', (_event, { sessionId, cwd, archived, store }) =>
-  withConfigDir(() => tagSession(sessionId, archived ? 'archived' : null, { dir: cwd }), store));
+  isCodexChat(sessionId) ? getCodexHistory().update(sessionId, { archived }) : withConfigDir(() => tagSession(sessionId, archived ? 'archived' : null, { dir: cwd }), store));
 // A new chat with the transcript up to and including `upToMessageId` (all of it when absent).
-ipcMain.handle('chats:fork', (_event, { sessionId, cwd, store, upToMessageId, title }) =>
-  withConfigDir(() => forkSession(sessionId, { dir: cwd, upToMessageId, title }), store));
+ipcMain.handle('chats:fork', async (_event, { sessionId, cwd, store, upToMessageId, title }) => {
+  if (!isCodexChat(sessionId)) return withConfigDir(() => forkSession(sessionId, { dir: cwd, upToMessageId, title }), store);
+  const saved = getCodexHistory().read(sessionId);
+  if (!saved) throw new Error('Codex chat not found');
+  const point = upToMessageId ? saved.messages.find(m => m.uuid === upToMessageId) : null;
+  if (upToMessageId && !point?.nativeTurnId) throw new Error('This message cannot be used as a Codex fork point.');
+  const client = getCodexRuntime();
+  await client.connect();
+  const result = await client.request('thread/fork', { threadId: sessionId.slice(6), ...(point ? { lastTurnId: point.nativeTurnId } : {}), excludeTurns: true });
+  const forkId = `codex-${result.thread.id}`;
+  let messages = saved.messages;
+  if (point) {
+    const end = messages.findLastIndex(m => m.nativeTurnId === point.nativeTurnId);
+    messages = messages.slice(0, end + 1);
+  }
+  getCodexHistory().save({ ...saved, sessionId: forkId, title: title || saved.title, archived: false, forkedFrom: sessionId, messages, lastModified: Date.now() });
+  rememberChatProvider(forkId, settings.chatProviders?.[sessionId]);
+  return { sessionId: forkId };
+});
 // A chat's file in a config folder, wherever its project folder is.
 function findChatFile(store, sessionId) {
   const configDir = store === undefined ? agentEnv().CLAUDE_CONFIG_DIR : store;
@@ -1561,10 +1825,172 @@ function findChatFile(store, sessionId) {
   return null;
 }
 
-// One request to an AI's server outside any chat, through the same relays and limits its chats use.
+const archiveChat = (sessionId, store, cwd) => (isCodexChat(sessionId)
+  ? Promise.resolve().then(() => getCodexHistory().update(sessionId, { archived: true }))
+  : withConfigDir(() => tagSession(sessionId, 'archived', { dir: cwd }), store)).catch(() => {});
+
+// A GPT (Codex) chat as a new Claude Code chat in the default config folder, with its title.
+function claudeFromCodex(sessionId) {
+  const saved = getCodexHistory().read(sessionId);
+  if (!saved) throw new Error('Codex chat not found');
+  const configDir = agentEnv().CLAUDE_CONFIG_DIR || path.join(app.getPath('home'), '.claude');
+  return writeClaudeChat(configDir, { messages: saved.messages, cwd: saved.cwd, title: saved.title });
+}
+
+// A disposable Claude-format fork is the interchange for both engines. Originals are never rewritten.
+async function prepareChatResume({ sessionId, cwd, store, ai, force, signal }) {
+  signal?.throwIfAborted();
+  const sourceCodex = isCodexChat(sessionId);
+  const targetCodex = ai?.format === 'codex';
+  const targetWindow = await aiWindow(ai);
+  signal?.throwIfAborted();
+  if (!targetWindow && !force && sourceCodex === targetCodex) return { resume: sessionId, store };
+  let fork = null;
+  let forkStore = store;
+  let file;
+  try {
+    if (sourceCodex) {
+      // Existing Codex threads can resume directly unless an explicit compression is required.
+      if (targetCodex && !force && targetWindow && historyTokens(getCodexHistory().read(sessionId)?.messages || []) <= targetWindow * 0.65) return { resume: sessionId, store };
+      const converted = claudeFromCodex(sessionId);
+      fork = converted.sessionId;
+      file = converted.file;
+      forkStore = undefined;
+    } else {
+      file = findChatFile(store, sessionId);
+      if (!file) throw new Error('The chat file was not found.');
+      const needsCompression = force || !targetWindow || historyTokens(activeChain(readChat(file))) > targetWindow * 0.65;
+      if (needsCompression) {
+        fork = (await withConfigDir(() => forkSession(sessionId, { dir: cwd }), store)).sessionId;
+        file = findChatFile(store, fork);
+      } else if (!targetCodex) return { resume: sessionId, store };
+    }
+    if (!file) throw new Error('The chat fork was not found.');
+    await fitChat(file, { targetWindow, force, transcript: sourceCodex ? getCodexHistory().file(sessionId) : findChatFile(store, sessionId),
+      ask: (request) => askAi(ai.id, request), signal });
+    signal?.throwIfAborted();
+    if (targetCodex) {
+      const seed = await codexSeed(fork || sessionId, cwd, forkStore, ai);
+      seed.from = sessionId;
+      return { seed, store: 'codex', changed: true };
+    }
+    return { resume: fork || sessionId, store: forkStore, changed: !!fork };
+  } catch (error) {
+    if (fork && file) fs.rmSync(file, { force: true });
+    throw error;
+  }
+}
+
+// A Claude chat's history for a new Codex thread: what the model reads (the chat's active chain, at most half the
+// model's window) and what the window shows (the whole history, as for the Claude chat).
+async function codexSeed(sessionId, cwd, store, ai) {
+  const file = findChatFile(store, sessionId);
+  if (!file) throw new Error('The chat file was not found.');
+  const items = codexItems(activeChain(readChat(file)));
+  const times = lineTimes(store, cwd, sessionId);
+  const messages = (await withConfigDir(() => getSessionMessages(sessionId, { dir: cwd }), store))
+    .map((m) => ({ type: m.type, uuid: m.uuid, message: m.message, time: times.get(m.uuid)?.time || 0, response: times.get(m.uuid)?.response || '' }));
+  const info = await withConfigDir(() => getSessionInfo(sessionId, { dir: cwd }), store).catch(() => null);
+  const firstPrompt = info?.firstPrompt || '';
+  return { items, messages, title: info?.customTitle || info?.summary || '', firstPrompt, from: sessionId };
+}
+
+// A Codex model's context window: its limit, what its threads last reported, or 0 when unknown.
+const codexWindows = new Map();       // Codex model → the window its threads report
+function knownCodexWindow(ai) {
+  if (ai?.limits?.contextWindow) return ai.limits.contextWindow;
+  if (codexWindows.has(ai?.model)) return codexWindows.get(ai.model);
+  for (const [id, provider] of Object.entries(settings.chatProviders || {}).reverse()) {
+    if (provider !== ai?.id || !isCodexChat(id)) continue;
+    const window = getCodexHistory().read(id)?.tokenUsage?.modelContextWindow;
+    if (window) return window;
+  }
+  return 0;
+}
+
+// One request to Claude Code itself (the Claude login, no server address): no tools, no project settings, not saved.
+async function askClaudeCode(env, model, { system, prompt, maxTokens, signal }) {
+  const abortController = new AbortController();
+  const stop = () => abortController.abort();
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    const run = query({
+      prompt,
+      options: {
+        env: { ...env, CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxTokens) }, model, cwd: app.getPath('home'), abortController,
+        pathToClaudeCodeExecutable: claudeBinary(), systemPrompt: system, tools: [], maxTurns: 1, settingSources: [], persistSession: false,
+      },
+    });
+    for await (const message of run) {
+      if (message.type !== 'result') continue;
+      if (message.subtype !== 'success' || message.is_error) throw new Error(message.result || message.errors?.join(' ') || `Claude: ${message.subtype}`);
+      return message.result || '';
+    }
+    throw new Error('Claude gave no answer.');
+  } finally {
+    signal?.removeEventListener('abort', stop);
+  }
+}
+
+// One request to a Codex model on a throwaway thread: no tools, nothing saved; the window it reports is kept.
+async function askCodex(ai, { system, prompt, signal }) {
+  const client = getCodexRuntime();
+  await client.connect();
+  if (!(await client.status()).loggedIn) throw new Error('Sign in with ChatGPT in Settings → AI first.');
+  const { thread } = await client.request('thread/start', {
+    model: ai.model, cwd: app.getPath('home'), ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never', developerInstructions: system,
+    config: { 'features.shell_tool': false, 'features.unified_exec': false, 'features.multi_agent': false, 'features.code_mode': false,
+      'features.image_generation': false, mcp_servers: {}, 'skills.include_instructions': false, web_search: 'disabled' },
+  });
+  const texts = [];
+  let finish;
+  const done = new Promise((resolve, reject) => { finish = { resolve, reject }; });
+  done.catch(() => {});
+  let turnId = null;
+  const onNotification = ({ method, params: p = {} }) => {
+    if (p.threadId !== thread.id) return;
+    if (method === 'item/completed' && p.item?.type === 'agentMessage') texts.push(p.item.text || '');
+    if (method === 'thread/tokenUsage/updated' && p.tokenUsage?.modelContextWindow) codexWindows.set(ai.model, p.tokenUsage.modelContextWindow);
+    if (method === 'turn/completed') {
+      if (p.turn.status === 'completed') finish.resolve();
+      else finish.reject(new Error(p.turn.error?.message || `Codex: the request ${p.turn.status}.`));
+    }
+  };
+  const onRequest = (message) => {
+    if (message.params?.threadId !== thread.id) return;
+    client.write(message.method.includes('requestApproval') && !message.method.includes('permissions')
+      ? { id: message.id, result: { decision: 'decline' } } : { id: message.id, error: { code: -32601, message: 'No tools in this request.' } });
+  };
+  const onClosed = (reason) => finish.reject(new Error(reason));
+  const onAbort = () => {
+    finish.reject(new Error('Stopped'));
+    if (turnId) client.request('turn/interrupt', { threadId: thread.id, turnId }).catch(() => {});
+  };
+  client.on('notification', onNotification);
+  client.on('request', onRequest);
+  client.on('closed', onClosed);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    signal?.throwIfAborted();
+    turnId = (await client.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: prompt }], model: ai.model })).turn.id;
+    await done;
+    return texts.join('\n\n');
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    client.off('notification', onNotification);
+    client.off('request', onRequest);
+    client.off('closed', onClosed);
+    client.request('thread/unsubscribe', { threadId: thread.id }).catch(() => {});
+  }
+}
+
+// One request to an AI outside any chat, through the same relays and limits its chats use: its server's
+// /v1/messages, or Claude Code (the Claude login) or Codex (the ChatGPT account) when it has no server.
 async function askAi(providerId, { system, prompt, maxTokens, signal }) {
+  const ai = providerById(settings, providerId);
+  if (ai?.format === 'codex') return askCodex(ai, { system, prompt, signal });
   const { env, model } = await providerRun(providerId);
-  if (!env.ANTHROPIC_BASE_URL) throw new Error('This AI has no server address; pick one with its own server.');
+  if (!env.ANTHROPIC_BASE_URL) return askClaudeCode(env, model, { system, prompt, maxTokens, signal });
   const key = env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN;
   const response = await fetch(`${env.ANTHROPIC_BASE_URL.replace(/\/+$/, '')}/v1/messages`, {
     method: 'POST',
@@ -1584,34 +2010,51 @@ async function askAi(providerId, { system, prompt, maxTokens, signal }) {
 async function detectContext(ai) {
   return (await contextWindows.read(ai, { refresh: true }))?.tokens || null;
 }
+// The window to compress for: the AI's limit; for Codex what its threads report (one short request asks when no
+// thread has yet); Claude through its login 200k (1M for a [1m] model); a server what it says.
+async function aiWindow(ai) {
+  if (ai.limits?.contextWindow) return ai.limits.contextWindow;
+  if (ai.format === 'codex') {
+    return knownCodexWindow(ai) || await askCodex(ai, { system: 'Answer with one word.', prompt: 'Say OK.' }).then(() => codexWindows.get(ai.model) || 0, () => 0);
+  }
+  if (!ai.baseUrl) return /\[1m\]/i.test(ai.model || '') ? 1_000_000 : 200_000;
+  return detectContext(ai);
+}
 
 const compressions = new Map();       // source session id → AbortController
 ipcMain.handle('chats:compress', async (_event, { sessionId, cwd, store, provider, title, contextWindow: custom }) => {
   const ai = providerById(settings, provider);
   if (!ai) return { ok: false, error: 'This AI no longer exists.' };
-  const contextWindow = Number(custom) > 0 ? Number(custom) : ai.limits?.contextWindow || (ai.baseUrl && await detectContext(ai));
-  if (!contextWindow) return { ok: false, error: `${ai.name} does not say its context window; set it in Settings → AI → Limits, or use Custom context.` };
-  if (!ai.baseUrl) return { ok: false, error: `${ai.name} has no server address; pick one with its own server.` };
   if (compressions.has(sessionId)) return { ok: false, error: 'This chat is already being compressed.' };
-  const transcript = findChatFile(store, sessionId);
+  const codexSource = isCodexChat(sessionId);
+  const transcript = codexSource ? getCodexHistory().read(sessionId) && getCodexHistory().file(sessionId) : findChatFile(store, sessionId);
   if (!transcript) return { ok: false, error: 'The chat file was not found.' };
   const controller = new AbortController();
   compressions.set(sessionId, controller);
   let fork = null;
+  // A GPT chat's fork is a Claude Code chat in the default config folder; a compressed chat for a GPT model goes
+  // on as a Codex thread when it is opened (createAgent).
+  const forkStore = codexSource ? undefined : store;
   try {
+    const contextWindow = Number(custom) > 0 ? Number(custom) : await aiWindow(ai);
+    if (!contextWindow) return { ok: false, error: `${ai.name} does not say its context window; set it in Settings → AI → Limits, or use Custom context.` };
     // The fork comes first and shows in the chat list at once; the compaction is written into it, never into the original.
-    fork = (await withConfigDir(() => forkSession(sessionId, { dir: cwd, title: `${title || 'Chat'} (${ai.name})` }), store)).sessionId;
+    const forkTitle = `${title || 'Chat'} (${ai.name})`;
+    if (codexSource) {
+      fork = claudeFromCodex(sessionId).sessionId;
+      await withConfigDir(() => renameSession(fork, forkTitle, { dir: cwd }), forkStore);
+    } else fork = (await withConfigDir(() => forkSession(sessionId, { dir: cwd, title: forkTitle }), store)).sessionId;
     rememberChatProvider(fork, ai.id);      // reopened later, it runs on the AI it was compressed for
-    send('chats:compress-progress', { sessionId, fork, step: 0, total: 0 });
-    const file = findChatFile(store, fork);
+    send('chats:compress-progress', { sessionId, fork, step: 0, total: 0, store: forkStore ?? null });
+    const file = findChatFile(forkStore, fork);
     const result = await compressFile(file, {
       transcript, targetWindow: contextWindow, compressorWindow: contextWindow, signal: controller.signal,
       ask: (request) => askAi(ai.id, request),
-      onProgress: ({ step, total }) => send('chats:compress-progress', { sessionId, fork, step, total }),
+      onProgress: ({ step, total }) => send('chats:compress-progress', { sessionId, fork, step, total, store: forkStore ?? null }),
     });
-    return { ok: true, sessionId: fork, ...result };
+    return { ok: true, sessionId: fork, store: forkStore ?? null, ...result };
   } catch (error) {
-    const file = fork && findChatFile(store, fork);
+    const file = fork && findChatFile(forkStore, fork);
     if (file) await shell.trashItem(file).catch(() => fs.rmSync(file, { force: true }));
     if (fork && settings.chatProviders?.[fork]) {
       const { [fork]: _gone, ...chatProviders } = settings.chatProviders;
@@ -1625,6 +2068,16 @@ ipcMain.handle('chats:compress', async (_event, { sessionId, cwd, store, provide
 ipcMain.handle('chats:compress-stop', (_event, { sessionId }) => compressions.get(sessionId)?.abort());
 ipcMain.handle('chats:unread', (_event, { sessionId, unread }) => setList('unread', sessionId, unread));
 ipcMain.handle('chats:delete', async (_event, { sessionId, store }) => {
+  if (isCodexChat(sessionId)) {
+    for (const [id, session] of sessions) if (session.sdkSessionId === sessionId) { session.close(); sessions.delete(id); }
+    const client = getCodexRuntime();
+    await client.connect();
+    await client.request('thread/delete', { threadId: sessionId.slice(6) });
+    await shell.trashItem(getCodexHistory().file(sessionId));
+    setList('pinned', sessionId, false);
+    setList('unread', sessionId, false);
+    return;
+  }
   if (!/^[0-9a-f-]{36}$/.test(sessionId)) throw new Error('Invalid session id');
   const configDir = store === undefined ? agentEnv().CLAUDE_CONFIG_DIR : store;
   const projects = path.join(configDir || path.join(app.getPath('home'), '.claude'), 'projects');
@@ -1691,7 +2144,9 @@ function agentDeskChats() {
       }
     }
   }
-  return chats;
+  return [...chats, ...getCodexHistory().list(undefined, { includeHidden: true }).map(chat => ({
+    id: chat.sessionId, file: getCodexHistory().file(chat.sessionId), extra: null, configDir: getCodexHistory().root, project: 'codex', native: true,
+  }))];
 }
 function storageInfo() {
   const userData = app.getPath('userData');
@@ -1731,6 +2186,11 @@ ipcMain.handle('storage:delete-chats', async () => {
   const two = (n) => String(n).padStart(2, '0');
   const stamp = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())} ${two(now.getHours())}-${two(now.getMinutes())}`;
   const bundle = path.join(app.getPath('userData'), `Model Loom chats ${stamp}`);
+  if (chats.some(chat => chat.native)) {
+    const client = getCodexRuntime();
+    await client.connect();
+    for (const chat of chats.filter(c => c.native)) await client.request('thread/delete', { threadId: chat.id.slice(6) });
+  }
   for (const chat of chats) {
     const into = path.join(bundle, path.basename(chat.configDir), chat.project);
     fs.mkdirSync(into, { recursive: true });
@@ -1770,13 +2230,15 @@ const onPath = (command) => {
 ipcMain.handle('open:apps', () => Object.entries(OPENERS)
   .filter(([key, name]) => key === 'terminal' || (process.platform === 'win32' ? onPath(WINDOWS_OPENERS[key]) : fs.existsSync(`/Applications/${name}.app`)))
   .map(([key]) => key));
-ipcMain.handle('open:in', (_event, { target, folder }) => {
-  if (!fs.existsSync(folder)) throw new Error(`No folder ${folder}`);
+// A file (the Changes pane's menu) opens in the editors; Terminal and Finder get its folder, so a script is not run.
+ipcMain.handle('open:in', (_event, { target, folder: item }) => {
+  if (!fs.existsSync(item)) throw new Error(`No folder ${item}`);
+  const folder = fs.statSync(item).isDirectory() ? item : path.dirname(item);
   if (target === 'finder') return shell.openPath(folder);
   if (!OPENERS[target]) throw new Error(`Unknown app ${target}`);
-  if (process.platform !== 'win32') return execFileSync('open', ['-a', OPENERS[target], folder]);
+  if (process.platform !== 'win32') return execFileSync('open', ['-a', OPENERS[target], target === 'terminal' ? folder : item]);
   const detached = (command, args) => spawn(command, args, { cwd: folder, detached: true, stdio: 'ignore', shell: command !== 'wt.exe' && command !== 'powershell.exe' }).unref();
-  if (target !== 'terminal') return detached(WINDOWS_OPENERS[target], [`"${folder}"`]);   // through cmd: quoted for spaces
+  if (target !== 'terminal') return detached(WINDOWS_OPENERS[target], [`"${item}"`]);   // through cmd: quoted for spaces
   if (onPath('wt.exe')) return detached('wt.exe', ['-d', folder]);
   spawn('cmd.exe', ['/c', 'start', '', 'powershell.exe', '-NoExit'], { cwd: folder, detached: true, stdio: 'ignore' }).unref();
 });
@@ -1787,8 +2249,8 @@ ipcMain.handle('chats:pin', (_event, { sessionId, pinned }) => {
   return settings.pinned;
 });
 
-ipcMain.handle('history:list', (_event, { cwd }) =>
-  withConfigDir(() => listSessions({ dir: cwd, limit: 50 })).catch(() => []));
+ipcMain.handle('history:list', async (_event, { cwd }) =>
+  [...await withConfigDir(() => listSessions({ dir: cwd, limit: 50 })).catch(() => []), ...getCodexHistory().list(cwd)]);
 
 // A reopened chat shows when each message was sent and, under each answer, how long it took and in how many steps,
 // as it did live. The SDK's messages carry neither, so they come from the chat file: the time of every line and,
@@ -1808,6 +2270,7 @@ function lineTimes(store, cwd, sessionId) {
   return times;
 }
 ipcMain.handle('history:messages', async (_event, { sessionId, cwd, store }) => {
+  if (isCodexChat(sessionId)) return getCodexHistory().read(sessionId)?.messages || [];
   const messages = await withConfigDir(() => getSessionMessages(sessionId, { dir: cwd }), store).catch(() => []);
   const times = lineTimes(store, cwd, sessionId);
   return messages.map((m) => ({ ...m, time: times.get(m.uuid)?.time || 0, response: times.get(m.uuid)?.response || '' }));
@@ -1863,7 +2326,7 @@ function createTray() {
   tray.setContextMenu(trayMenu());
   if (process.platform !== 'darwin') tray.on('click', showWindow);
 }
-app.on('before-quit', () => { quitting = true; });
+app.on('before-quit', () => { quitting = true; codexAccount?.close(); codexRuntime?.close(); });
 
 // One copy at a time: starting it again brings the open window forward.
 if (!app.requestSingleInstanceLock()) app.quit();

@@ -48,7 +48,7 @@
     compressingRow: /^Compressing (\d+)\/(\d+)$/,
     modelLimit: /^Model's limit · (\S+)$/,
     weeklyModel: /^Weekly · (.+)$/,
-    planUsage: /^Plan usage limits · (.+)$/,
+    planUsage: /(?<=^(?:Claude · )?)Plan usage limits( · .+)?$/,
     accountAddedToast: /^Anthropic account added(?:: (\S+))?\. Add its models in Settings → AI\.$/,
     addedModels: /^Added: (.+)$/,
     couldNotSignOut: /^Could not sign out: (.+)$/,

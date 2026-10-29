@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { mock, test } from 'node:test';
 
 const runs = [];
@@ -10,10 +12,11 @@ mock.module('@anthropic-ai/claude-agent-sdk', { namedExports: {
     runs.push(run);
     return {
       close() {},
-      async applyFlagSettings({ env }) { window = Number(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS) || window; },
+      async setMaxThinkingTokens(tokens) { run.thinkingTokens = tokens; },
+      async applyFlagSettings({ env, effortLevel }) { if (effortLevel) run.effortLevel = effortLevel; if (!env) return; window = Number(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS) || window; },
       async getContextUsage() { return { totalTokens: 13000, maxTokens: window, rawMaxTokens: window, percentage: 1300000 / window }; },
       async *[Symbol.asyncIterator]() {
-        run.input = (await prompt[Symbol.asyncIterator]().next()).value;
+        run.input = typeof prompt === 'string' ? prompt : (await prompt[Symbol.asyncIterator]().next()).value;
         yield { type: 'system', subtype: 'init', session_id: 'sdk-' + options.model };
         yield { type: 'assistant', message: { content: [] } };
         yield { type: 'result', result: 'done', is_error: false };
@@ -23,8 +26,12 @@ mock.module('@anthropic-ai/claude-agent-sdk', { namedExports: {
   createSdkMcpServer: (options) => options,
   tool: (_name, _description, _schema, callback) => ({ callback }),
 } });
-const { MultiTeam } = await import('../src/multi.js');
+let rulesDir;
+mock.module('electron', { namedExports: { app: { getPath: () => rulesDir }, shell: {} } });
+const { MultiTeam, ruleFits } = await import('../src/multi.js');
+const { listRules, rulesPrompt, rulesText } = await import('../src/rules.js');
 const { AgentSession } = await import('../src/sessions.js');
+const { roleTools } = await import('../src/tool-profile.js');
 
 const fixture = (roles = ['planning', 'text'], custom = '') => new MultiTeam({
   multi: { name: 'Qwen_Nemo_Image', members: [
@@ -219,6 +226,55 @@ test('the lead prompt keeps what a brief needs and leaves the members\' own cont
   assert.ok(prompt.length < 4200, `lead prompt grew to ${prompt.length} chars`);
 });
 
+test('a lead without a testing role hands the browser and screenshots to the member that owns the checks', () => {
+  const team = fixture();
+  assert.equal(team.leadBrowser(), false);
+  assert.doesNotMatch(team.leadPrompt(), /review the result in the browser/);
+  assert.match(team.leadPrompt(), /screenshots and tests are "Qwen"'s work/);
+  const coderOnly = fixture();
+  coderOnly.multi.members[0].roles = ['code', 'review'];
+  assert.equal(coderOnly.leadBrowser(), false, 'without a tester the coder runs the checks');
+  assert.match(coderOnly.leadPrompt(), /screenshots and tests are "Qwen"'s work/);
+  for (const roles of [['planning', 'testing'], ['planning', 'code'], ['planning', 'design']]) {
+    assert.equal(fixture(roles).leadBrowser(), true, `${roles} checks its own work`);
+    assert.doesNotMatch(fixture(roles).leadPrompt(), /'s work: rules and skills that say to verify/);
+  }
+  const solo = fixture();
+  solo.multi.members = solo.multi.members.filter((m) => m.provider !== 'qwen');
+  assert.equal(solo.leadBrowser(), true, 'nobody else can check, so the lead does');
+});
+
+test('rules with roles go to the AIs that hold them; the lead keeps them only when no member does', (t) => {
+  rulesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-rules-'));
+  t.after(() => fs.rmSync(rulesDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(rulesDir, 'rules'));
+  const write = (id, text) => fs.writeFileSync(path.join(rulesDir, 'rules', id), text);
+  write('01-core.md', '# Core\n\n- Every AI.\n');
+  write('02-code.md', '---\nroles: code, design testing\n---\n# Writing code\n\n- Find the callers first.\n');
+  write('03-game.md', '---\nroles: code\n---\n# Games\n\n- Read the game guide.\n');
+  const code = listRules().find((r) => r.id === '02-code.md');
+  assert.deepEqual(code.roles, ['code', 'design', 'testing']);
+  assert.equal(code.name, 'Writing code', 'the title comes after the front matter');
+  assert.doesNotMatch(code.description, /roles/);
+  const always = ['01-core.md', '02-code.md'];
+  const { multi } = fixture();
+  const lead = rulesPrompt(always, ruleFits(multi, 'nemo'));
+  assert.match(lead, /Every AI/);
+  assert.doesNotMatch(lead, /Writing code|Games/, 'Planning + Text leaves code rules to the coder, Always or on demand');
+  const coder = rulesPrompt(always, ruleFits(multi, 'qwen'));
+  assert.match(coder, /Every AI/);
+  assert.match(coder, /# Writing code\n\n- Find the callers first/);
+  assert.doesNotMatch(coder, /^---|roles:/m, 'front matter never reaches a prompt');
+  assert.match(coder, /Games: .*03-game\.md/, 'on-demand rules are routed too');
+  const solo = fixture().multi;
+  solo.members = solo.members.filter((m) => m.provider !== 'qwen');
+  assert.match(rulesPrompt(always, ruleFits(solo, 'nemo')), /Writing code/, 'nobody else codes, so the lead keeps it');
+  assert.match(rulesPrompt(always, ruleFits(fixture(['planning', 'design']).multi, 'nemo')), /Writing code/);
+  assert.match(rulesPrompt(always, ruleFits(fixture(['planning'], 'Owns: all code of the project').multi, 'nemo')), /Writing code/);
+  assert.match(rulesPrompt(always), /Writing code/, 'an ordinary chat gets every rule');
+  assert.equal(rulesText(['02-code.md']), '# Writing code\n\n- Find the callers first.', 'a rule chosen for an AI comes without its front matter');
+});
+
 test('a member repeating one call is refused, then stopped, and its next task starts clean', async () => {
   const team = fixture();
   const events = [];
@@ -273,4 +329,145 @@ test('a member\'s context reaches the panel while it works, and media requests a
   assert.deepEqual(rows.find((r) => r.provider === 'image').requests, { done: 2, failed: 1 });
   assert.equal(rows.find((r) => r.provider === 'image').mediaOnly, true);
   assert.equal(rows.find((r) => r.provider === 'qwen').requests, null);
+});
+
+test('the lead hands a member the skills and rules for its task, and the router knows it is a member', async () => {
+  const team = new MultiTeam({
+    multi: fixture().multi,
+    nameOf: (id) => ({ qwen: 'Qwen', nemo: 'Nemo', image: 'Image model' })[id],
+    hasServer: () => true,
+    memberEnv: async () => ({ env: {}, model: 'qwen-model' }),
+    cwd: '/test/project',
+    library: () => ({
+      skills: [{ tool: 'agent-desk:web-site', description: 'Build a website' }, { tool: 'agent-desk:fix-bug', description: 'Fix a bug' }],
+      rules: [{ id: 'code-style.md', name: 'Code style', description: '' }],
+    }),
+    ruleText: (ids) => ids.map((id) => `text of ${id}`).join('\n'),
+  });
+  team.session = { emit() {}, permissionMode: 'bypassPermissions', askPermission() { throw new Error('not used'); } };
+  const prompt = team.leadPrompt();
+  assert.match(prompt, /Skills and rules for members/);
+  assert.match(prompt, /agent-desk:web-site: Build a website/);
+  assert.match(prompt, /code-style\.md: Code style/);
+  const response = await team.mcpServer().tools[0].callback({ member: 'Qwen', task: 'Build index.html', skills: ['web-site', 'nope'], rules: ['code-style'] });
+  const run = runs.at(-1);
+  assert.equal(run.options.env.MODEL_LOOM_MEMBER, '1');
+  assert.match(run.input.message.content, /^Build index\.html/);
+  assert.match(run.input.message.content, /`agent-desk:web-site`\. Load each with the Skill tool/);
+  assert.match(run.input.message.content, /text of code-style\.md/);
+  assert.doesNotMatch(run.input.message.content, /fix-bug/);
+  assert.match(response.content[0].text, /^Not passed \(no such skill or rule\): nope\./);
+});
+
+test('members think at the chat\'s current level unless their own Thinking is set in the team', async () => {
+  const team = fixture();
+  team.session = { emit() {}, thinking: 'low' };
+  await team.run(team.multi.members[0], 'Write HTML');
+  assert.equal(runs.at(-1).options.effort, 'low', 'the chat\'s Thinking reaches the member');
+  team.multi.members[0].thinking = 'extra';
+  await team.run(team.multi.members[0], 'Write HTML');
+  assert.equal(runs.at(-1).options.effort, 'xhigh', 'the member\'s own level wins');
+
+  const lead = new AgentSession({ id: 'lead-thinking', env: {}, thinking: 'high', fixedThinking: 'low', emit() {} });
+  assert.equal(runs.at(-1).options.effort, 'low');
+  await lead.setThinking('medium');
+  assert.equal(lead.thinking, 'medium', 'the chat level still reaches the members');
+  assert.equal(runs.at(-1).effortLevel, undefined, 'the lead keeps its own level');
+  lead.close();
+});
+
+test('a no-screenshot tester runs the checks without screenshots or pictures, and the lead knows it', async () => {
+  const team = new MultiTeam({
+    multi: { name: 'Opus_Qwen', members: [{ provider: 'opus', roles: ['planning'] }, { provider: 'qwen', roles: ['code', 'testing-noshot'] }] },
+    nameOf: (id) => ({ opus: 'Opus', qwen: 'Qwen' })[id],
+    memberEnv: async () => ({ env: {}, model: 'qwen-model' }),
+    cwd: '/test/project',
+  });
+  team.session = { emit() {} };
+  const prompt = team.leadPrompt();
+  assert.match(prompt, /without screenshots/);
+  assert.doesNotMatch(prompt, /judge its report and the screenshot files/);
+  assert.equal(team.leadBrowser(), false, 'the lead does not take over the screenshots');
+  await team.run(team.multi.members[1], 'Check the page');
+  const { options } = runs.at(-1);
+  assert.ok(options.disallowedTools.includes('mcp__browser__browser_screenshot'));
+  assert.match(options.systemPrompt.append, /takes no screenshots/);
+  const hook = options.hooks.PreToolUse[0].hooks[0];
+  const deny = async (call) => (await hook(call)).hookSpecificOutput?.permissionDecision === 'deny';
+  assert.ok(await deny({ tool_name: 'Read', tool_input: { file_path: 'shots/home.png' } }));
+  assert.ok(await deny({ tool_name: 'Bash', tool_input: { command: 'npx playwright screenshot http://localhost:3000 a.png' } }));
+  assert.ok(await deny({ tool_name: 'Bash', tool_input: { command: 'screencapture -x s.png' } }));
+  assert.equal(await deny({ tool_name: 'Bash', tool_input: { command: 'npm test' } }), false);
+  assert.equal(await deny({ tool_name: 'Read', tool_input: { file_path: 'src/app.js' } }), false);
+  assert.ok(roleTools({ roles: ['testing-noshot'] }).includes('Bash'));
+});
+
+const planningTeam = (members) => {
+  const team = new MultiTeam({
+    multi: { name: 'Plan', members },
+    nameOf: (id) => ({ nemo: 'Nemo', opus: 'Opus', qwen: 'Qwen' })[id],
+    memberEnv: async (id) => ({ env: {}, model: id + '-model' }),
+    cwd: '/test/project',
+  });
+  team.session = { emit() {}, thinking: 'medium' };
+  return team;
+};
+
+test('Code planning by another member: it plans the coder\'s task first and answers up to 3 questions in one session', async () => {
+  const team = planningTeam([{ provider: 'nemo', roles: ['planning'] }, { provider: 'opus', roles: ['code-planning'], thinking: 'low' }, { provider: 'qwen', roles: ['code'] }]);
+  assert.match(team.leadPrompt(), /Model Loom has it plan each code task/);
+  const start = runs.length;
+  await team.run(team.multi.members[2], 'Build the cart');
+  const [plan, coder] = runs.slice(start);
+  assert.equal(plan.options.model, 'opus-model');
+  assert.deepEqual(plan.options.tools, ['Read', 'Glob', 'Grep']);
+  assert.deepEqual(plan.options.skills, []);
+  assert.equal(plan.options.effort, 'low', 'the planner\'s own thinking');
+  assert.match(plan.input, /Build the cart/);
+  assert.equal((await plan.options.canUseTool('Write', {})).behavior, 'deny');
+  assert.equal(coder.options.model, 'qwen-model');
+  assert.match(coder.input.message.content, /# Implementation plan from Opus \(Code planning\)\n[^]*done/);
+  assert.match(coder.options.systemPrompt.append, /mcp__planner__ask_code_planner/);
+  const ask = coder.options.mcpServers.planner.tools[0].callback;
+  for (let i = 0; i < 3; i++) assert.equal((await ask({ question: 'Where does the total go?' })).content[0].text, 'done');
+  assert.equal(runs.at(-1).options.resume, 'sdk-opus-model', 'questions continue the planning session');
+  assert.ok((await ask({ question: 'One more?' })).isError, 'the fourth question is refused');
+});
+
+test('a lead with Code planning keeps a brief that already has a plan; the coder still asks it', async () => {
+  const team = planningTeam([{ provider: 'opus', roles: ['planning', 'code-planning'] }, { provider: 'qwen', roles: ['code'] }]);
+  assert.match(team.leadPrompt(), /Model Loom runs a separate planning session of yours/);
+  const start = runs.length;
+  await team.run(team.multi.members[1], 'Build the cart\n\n**Implementation plan:**\n1. Start in src/cart.js');
+  assert.equal(runs.length - start, 1, 'no separate planning run');
+  const ask = runs.at(-1).options.mcpServers.planner.tools[0].callback;
+  await ask({ question: 'Which file?' });
+  assert.equal(runs.at(-1).options.model, 'opus-model');
+  assert.match(runs.at(-1).input, /# The task you plan for\nBuild the cart[^]*# Question from Qwen\nWhich file\?/);
+});
+
+test('a brief only counts as planned when the heading is followed by real steps', async () => {
+  const planned = (brief) => {
+    const team = planningTeam([{ provider: 'opus', roles: ['planning', 'code-planning'] }, { provider: 'qwen', roles: ['code'] }]);
+    const start = runs.length;
+    return team.run(team.multi.members[1], brief).then(() => runs.length - start === 1);
+  };
+  assert.equal(await planned('Build the cart\n\nImplementation plan:\n1. Start in src/cart.js'), true, 'numbered step after the heading');
+  assert.equal(await planned('Build the cart\n\n**Implementation plan:**\n- start in src/cart.js'), true, 'bullet after the heading');
+  assert.equal(await planned('Build the cart.\n\nImplementation plan: none yet'), false, '"none yet" is not a plan');
+  assert.equal(await planned('Build the cart.\n\nImplementation plan is missing'), false, 'no colon, no plan');
+});
+
+test('a lead with Code planning gets a separate planning run when its brief has no plan', async () => {
+  const team = planningTeam([{ provider: 'opus', roles: ['planning', 'code-planning'] }, { provider: 'qwen', roles: ['code'] }]);
+  const start = runs.length;
+  await team.run(team.multi.members[1], 'Fix the cart total in src/cart.js');
+  const [plan, coder] = runs.slice(start);
+  assert.equal(runs.length - start, 2, 'a planning run, then the coder');
+  assert.equal(plan.options.model, 'opus-model');
+  assert.deepEqual(plan.options.tools, ['Read', 'Glob', 'Grep']);
+  assert.match(coder.input.message.content, /# Implementation plan from Opus \(Code planning\)/);
+  const ask = coder.options.mcpServers.planner.tools[0].callback;
+  await ask({ question: 'Where does the total go?' });
+  assert.equal(runs.at(-1).options.resume, 'sdk-opus-model', 'the question resumes the planning session');
 });

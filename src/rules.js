@@ -33,12 +33,18 @@ export function ensureRules() {
 
 const title = (text, file) => /^#\s+(.+)$/m.exec(text)?.[1].trim() || file.replace(/\.md$/, '');
 const summary = (text) => text.replace(/^#.*$/gm, '').replace(/[*`_>-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 220);
+// Optional front matter `roles: code, testing`: in a Multi AI team the rule goes to the AIs with those roles
+// (multi.js ruleFits). Without it a rule reaches every AI. The front matter itself never reaches a prompt.
+const FRONT = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+const bodyOf = (text) => text.replace(FRONT, '');
+const rolesOf = (text) => (/^roles:\s*(.*)$/m.exec(FRONT.exec(text)?.[1] || '')?.[1] || '').split(/[\s,]+/).filter(Boolean);
 
 function readFolder(dir, enabled) {
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((file) => file.endsWith('.md')).map((file) => {
     const text = fs.readFileSync(path.join(dir, file), 'utf8');
-    return { id: file, name: title(text, file), description: summary(text), enabled };
+    const body = bodyOf(text);
+    return { id: file, name: title(body, file), description: summary(body), roles: rolesOf(text), enabled };
   });
 }
 
@@ -106,11 +112,12 @@ export function importClineRules(projectFolder) {
 
 // What goes after the Claude Code system prompt. Rules marked "always" go in whole; the other enabled
 // rules only by name, description and path, for the agent to read when a task touches them.
-export function rulesPrompt(always = []) {
+// fits(rule): whether this AI gets the rule at all (a Multi AI team routes rules by role, multi.js ruleFits).
+export function rulesPrompt(always = [], fits = () => true) {
   ensureRules();
-  const rules = readFolder(enabledDir(), true).sort((a, b) => a.id.localeCompare(b.id));
+  const rules = readFolder(enabledDir(), true).filter(fits).sort((a, b) => a.id.localeCompare(b.id));
   const whole = rules.filter((rule) => always.includes(rule.id))
-    .map((rule) => fs.readFileSync(path.join(enabledDir(), rule.id), 'utf8').trim());
+    .map((rule) => bodyOf(fs.readFileSync(path.join(enabledDir(), rule.id), 'utf8')).trim());
   const onDemand = rules.filter((rule) => !always.includes(rule.id))
     .map((rule) => `- ${rule.name}: ${rule.description.slice(0, 160)} (${path.join(enabledDir(), rule.id)})`);
   if (onDemand.length) {
@@ -124,7 +131,7 @@ export function rulesPrompt(always = []) {
 export function rulesText(ids = []) {
   return ids.flatMap((id) => {
     try {
-      return [readRule(id).trim()];
+      return [bodyOf(readRule(id)).trim()];
     } catch {
       return [];
     }

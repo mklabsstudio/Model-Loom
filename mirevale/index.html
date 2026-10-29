@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mirevale — Perfume distilled from the night garden</title>
+<meta name="description" content="Mirevale is a luxury botanical perfume house. Rare moonflowers, fig and resin, grown in our glasshouse and distilled by hand in small batches of 300.">
+<link rel="icon" type="image/png" href="assets/img/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<!-- ============ HEADER ============ -->
+<header class="site-header" id="site-header">
+  <div class="header-inner container">
+    <a class="brand" href="#top" aria-label="Mirevale — home">
+      <img class="brand-logo" src="assets/img/logo.png" alt="" width="40" height="40">
+      <span class="brand-word">MIREVALE</span>
+    </a>
+
+    <nav class="main-nav" aria-label="Primary">
+      <div class="nav-item" data-dropdown>
+        <button class="nav-link" type="button" data-dropdown-trigger aria-expanded="false" aria-haspopup="true">
+          Fragrances
+          <svg class="chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 3l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+        </button>
+        <div class="mega-panel" data-dropdown-panel>
+          <p class="mega-title">The Nocturnal Collection</p>
+          <ul class="mega-list">
+            <li><a href="#collection" data-mega="nocturne"><img src="assets/img/scent-nocturne.png" alt="" width="56" height="70" loading="lazy"><span><strong>Nocturne</strong><small>Night cereus, pear skin, white musk</small></span></a></li>
+            <li><a href="#collection" data-mega="verdigris"><img src="assets/img/scent-verdigris.png" alt="" width="56" height="70" loading="lazy"><span><strong>Verdigris</strong><small>Fig leaf, oakmoss, wet stone</small></span></a></li>
+            <li><a href="#collection" data-mega="ember"><img src="assets/img/scent-ember.png" alt="" width="56" height="70" loading="lazy"><span><strong>Ember Vespers</strong><small>Frankincense, red orchid, smoked cedar</small></span></a></li>
+            <li><a href="#collection" data-mega="discovery"><img src="assets/img/texture.png" alt="" width="56" height="70" loading="lazy"><span><strong>Discovery Set</strong><small>Four 2 ml decants of the house</small></span></a></li>
+          </ul>
+        </div>
+      </div>
+      <a class="nav-link" href="#garden">The Garden</a>
+      <a class="nav-link" href="#atelier">Atelier</a>
+      <a class="nav-link" href="#journal">Journal</a>
+
+      <div class="nav-item" data-dropdown>
+        <button class="nav-link nav-currency" type="button" data-dropdown-trigger aria-expanded="false" aria-haspopup="true">
+          <span id="currency-label">EUR €</span>
+          <svg class="chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 3l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+        </button>
+        <div class="dropdown-panel" data-dropdown-panel>
+          <button class="dropdown-option" type="button" data-currency="EUR">EUR €</button>
+          <button class="dropdown-option" type="button" data-currency="USD">USD $</button>
+          <button class="dropdown-option" type="button" data-currency="GBP">GBP £</button>
+        </div>
+      </div>
+    </nav>
+
+    <div class="header-actions">
+      <button class="icon-btn" id="search-open" type="button" aria-label="Search fragrances">
+        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12.5 12.5L16 16" stroke="currentColor" stroke-width="1.5"/></svg>
+      </button>
+      <button class="icon-btn" id="bag-open" type="button" aria-label="Shopping bag">
+        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 6h11l-1 10h-9l-1-10z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.5 8V5a2.5 2.5 0 015 0v3" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+        <span class="bag-count" id="bag-count" aria-live="polite">0</span>
+      </button>
+      <button class="icon-btn hamburger" id="menu-open" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-menu">
+        <span></span><span></span><span></span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<!-- ============ MOBILE MENU ============ -->
+<div class="mobile-menu" id="mobile-menu" role="dialog" aria-modal="true" aria-label="Menu" hidden>
+  <button class="icon-btn mobile-close" id="menu-close" type="button" aria-label="Close menu">
+    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4l12 12M16 4L4 16" stroke="currentColor" stroke-width="1.6"/></svg>
+  </button>
+  <nav aria-label="Mobile">
+    <button class="mm-acc-trigger" type="button" aria-expanded="false" aria-controls="mm-fragrances">Fragrances
+      <svg class="chev" width="12" height="12" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 3l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+    </button>
+    <div class="mm-acc" id="mm-fragrances">
+      <a href="#collection">Nocturne</a>
+      <a href="#collection">Verdigris</a>
+      <a href="#collection">Ember Vespers</a>
+      <a href="#collection">Discovery Set</a>
+    </div>
+    <a href="#garden">The Garden</a>
+    <a href="#atelier">Atelier</a>
+    <a href="#journal">Journal</a>
+    <a href="#finder">Find your nocturne</a>
+  </nav>
+  <div class="mm-currency" role="group" aria-label="Currency">
+    <button class="mm-cur-btn" type="button" data-currency="EUR">EUR €</button>
+    <button class="mm-cur-btn" type="button" data-currency="USD">USD $</button>
+    <button class="mm-cur-btn" type="button" data-currency="GBP">GBP £</button>
+  </div>
+</div>
+
+<!-- ============ SEARCH OVERLAY ============ -->
+<div class="search-overlay" id="search-overlay" role="dialog" aria-modal="true" aria-label="Search fragrances" hidden>
+  <div class="search-box">
+    <label class="sr-only" for="search-input">Search fragrances</label>
+    <input id="search-input" type="search" placeholder="Search: nocturne, fig, amber…" autocomplete="off">
+    <button class="icon-btn" id="search-close" type="button" aria-label="Close search">
+      <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4l12 12M16 4L4 16" stroke="currentColor" stroke-width="1.6"/></svg>
+    </button>
+    <ul class="search-results" id="search-results" aria-live="polite"></ul>
+  </div>
+</div>
+
+<main id="main">
+  <!-- ============ HERO ============ -->
+  <section class="hero" id="top">
+    <div class="hero-media" data-parallax="0.18" aria-hidden="true">
+      <img class="hero-img" src="assets/img/hero.png" alt="" width="1664" height="928">
+    </div>
+    <div class="hero-shade" aria-hidden="true"></div>
+    <div class="hero-glow" id="hero-glow" aria-hidden="true"></div>
+
+    <div class="hero-content container">
+      <p class="eyebrow reveal">Maison de parfum · Est. 2019</p>
+      <h1 class="reveal">Perfume distilled from <em>the night garden</em></h1>
+      <p class="hero-sub reveal">Rare moonflowers, fig and resin, grown in our glasshouse and distilled by hand in small batches of 300.</p>
+      <div class="hero-ctas reveal">
+        <a class="btn btn-primary" href="#collection" data-magnetic>Explore the collection</a>
+        <button class="btn btn-ghost" type="button" data-modal-open="modal-consultation">Book a scent consultation</button>
+      </div>
+    </div>
+
+    <div class="hero-bottom container">
+      <div class="scroll-hint" aria-hidden="true"><span class="scroll-line"></span>Scroll</div>
+      <ul class="hero-stats">
+        <li class="reveal"><span class="stat-num" data-count="300">0</span><span class="stat-label">bottles per batch</span></li>
+        <li class="reveal"><span class="stat-num" data-count="42">0</span><span class="stat-label">botanical species</span></li>
+        <li class="reveal"><span class="stat-num" data-count="11">0</span><span class="stat-label">nights to distil one essence</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============ MARQUEE ============ -->
+  <div class="marquee" aria-hidden="true">
+    <div class="marquee-track">
+      <span>Moonflower · Black fig · Frankincense · Vetiver · Night orchid · Oakmoss ·&nbsp;</span><span>Moonflower · Black fig · Frankincense · Vetiver · Night orchid · Oakmoss ·&nbsp;</span>
+    </div>
+  </div>
+
+  <!-- ============ COLLECTION ============ -->
+  <section class="collection section" id="collection">
+    <div class="container">
+      <div class="section-head reveal">
+        <p class="eyebrow">The house</p>
+        <h2>The Nocturnal Collection</h2>
+        <p class="section-sub">Three essences distilled after dark, each in a batch of 300 numbered flacons.</p>
+      </div>
+
+      <div class="filter-tabs" role="tablist" aria-label="Filter by scent family" id="filter-tabs">
+        <button class="filter-tab is-active" role="tab" aria-selected="true" data-filter="all">All</button>
+        <button class="filter-tab" role="tab" aria-selected="false" data-filter="floral">Floral</button>
+        <button class="filter-tab" role="tab" aria-selected="false" data-filter="green">Green</button>
+        <button class="filter-tab" role="tab" aria-selected="false" data-filter="amber">Amber</button>
+        <span class="filter-underline" id="filter-underline" aria-hidden="true"></span>
+      </div>
+
+      <div class="card-grid" id="card-grid">
+        <article class="card reveal" data-tilt data-family="floral" data-product="nocturne">
+          <div class="card-media">
+            <img src="assets/img/scent-nocturne.png" alt="Nocturne eau de parfum bottle on dark linen" width="768" height="960" loading="lazy">
+            <span class="card-glare" aria-hidden="true"></span>
+            <button class="heart-btn" type="button" aria-label="Add Nocturne to wishlist" aria-pressed="false">
+              <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15.5S2.5 11.6 2.5 7A3.4 3.4 0 019 4.7 3.4 3.4 0 0115.5 7c0 4.6-6.5 8.5-6.5 8.5z" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+            </button>
+          </div>
+          <div class="card-body">
+            <p class="card-family">Floral</p>
+            <h3>Nocturne</h3>
+            <p class="card-notes">Night cereus, pear skin, white musk</p>
+            <div class="card-buy">
+              <span class="price" data-base-price="185">€185</span>
+              <label class="sr-only" for="size-nocturne">Size for Nocturne</label>
+              <select class="size-select" id="size-nocturne" data-size>
+                <option value="0.6">30 ml</option>
+                <option value="1" selected>50 ml</option>
+                <option value="1.6">100 ml</option>
+              </select>
+              <button class="btn btn-primary btn-sm add-btn" type="button" data-add="nocturne">Add to bag</button>
+            </div>
+          </div>
+        </article>
+
+        <article class="card reveal" data-tilt data-family="green" data-product="verdigris">
+          <div class="card-media">
+            <img src="assets/img/scent-verdigris.png" alt="Verdigris eau de parfum bottle beside mossy glass" width="768" height="960" loading="lazy">
+            <span class="card-glare" aria-hidden="true"></span>
+            <button class="heart-btn" type="button" aria-label="Add Verdigris to wishlist" aria-pressed="false">
+              <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15.5S2.5 11.6 2.5 7A3.4 3.4 0 019 4.7 3.4 3.4 0 0115.5 7c0 4.6-6.5 8.5-6.5 8.5z" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+            </button>
+          </div>
+          <div class="card-body">
+            <p class="card-family">Green</p>
+            <h3>Verdigris</h3>
+            <p class="card-notes">Fig leaf, oakmoss, wet stone</p>
+            <div class="card-buy">
+              <span class="price" data-base-price="165">€165</span>
+              <label class="sr-only" for="size-verdigris">Size for Verdigris</label>
+              <select class="size-select" id="size-verdigris" data-size>
+                <option value="0.6">30 ml</option>
+                <option value="1" selected>50 ml</option>
+                <option value="1.6">100 ml</option>
+              </select>
+              <button class="btn btn-primary btn-sm add-btn" type="button" data-add="verdigris">Add to bag</button>
+            </div>
+          </div>
+        </article>
+
+        <article class="card reveal" data-tilt data-family="amber" data-product="ember">
+          <div class="card-media">
+            <img src="assets/img/scent-ember.png" alt="Ember Vespers eau de parfum bottle against smoked amber" width="768" height="960" loading="lazy">
+            <span class="card-glare" aria-hidden="true"></span>
+            <button class="heart-btn" type="button" aria-label="Add Ember Vespers to wishlist" aria-pressed="false">
+              <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15.5S2.5 11.6 2.5 7A3.4 3.4 0 019 4.7 3.4 3.4 0 0115.5 7c0 4.6-6.5 8.5-6.5 8.5z" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+            </button>
+          </div>
+          <div class="card-body">
+            <p class="card-family">Amber</p>
+            <h3>Ember Vespers</h3>
+            <p class="card-notes">Frankincense, red orchid, smoked cedar</p>
+            <div class="card-buy">
+              <span class="price" data-base-price="210">€210</span>
+              <label class="sr-only" for="size-ember">Size for Ember Vespers</label>
+              <select class="size-select" id="size-ember" data-size>
+                <option value="0.6">30 ml</option>
+                <option value="1" selected>50 ml</option>
+                <option value="1.6">100 ml</option>
+              </select>
+              <button class="btn btn-primary btn-sm add-btn" type="button" data-add="ember">Add to bag</button>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ NOTES ============ -->
+  <section class="notes section" id="notes">
+    <div class="container notes-grid">
+      <div class="notes-visual reveal">
+        <div class="note-stage">
+          <figure class="note-figure is-active" data-note-panel="top">
+            <img src="assets/img/note-flower.png" alt="Gold line engraving of a moonflower" width="768" height="768" loading="lazy">
+          </figure>
+          <figure class="note-figure" data-note-panel="heart">
+            <img src="assets/img/note-leaf.png" alt="Gold line engraving of a fig leaf" width="768" height="768" loading="lazy">
+          </figure>
+          <figure class="note-figure" data-note-panel="base">
+            <img src="assets/img/note-resin.png" alt="Gold line engraving of frankincense resin" width="768" height="768" loading="lazy">
+          </figure>
+        </div>
+      </div>
+      <div class="notes-copy">
+        <div class="section-head reveal">
+          <p class="eyebrow">The Notes</p>
+          <h2>A pyramid built after dusk</h2>
+        </div>
+        <div class="note-tabs" role="tablist" aria-label="Scent pyramid" id="note-tabs">
+          <button class="note-tab is-active" role="tab" aria-selected="true" aria-controls="note-panel-top" id="note-tab-top" data-note-tab="top" tabindex="0">Top</button>
+          <button class="note-tab" role="tab" aria-selected="false" aria-controls="note-panel-heart" id="note-tab-heart" data-note-tab="heart" tabindex="-1">Heart</button>
+          <button class="note-tab" role="tab" aria-selected="false" aria-controls="note-panel-base" id="note-tab-base" data-note-tab="base" tabindex="-1">Base</button>
+        </div>
+        <div class="note-panels">
+          <div class="note-panel is-active" role="tabpanel" id="note-panel-top" aria-labelledby="note-tab-top" data-note-panel-text="top">
+            <h3>Moonflower</h3>
+            <p class="note-mood">luminous, cool, almost lunar</p>
+            <p>The first breath of every Mirevale scent: a white flower that opens only once, and only at night. We catch its cool, luminous accord within minutes of the bloom splitting.</p>
+          </div>
+          <div class="note-panel" role="tabpanel" id="note-panel-heart" aria-labelledby="note-tab-heart" data-note-panel-text="heart" hidden>
+            <h3>Black fig</h3>
+            <p class="note-mood">green milk and sun-warmed bark</p>
+            <p>At the heart sits the fig tree that shades our glasshouse — its leaf's green milk against bark warmed by the day before, a green that slowly darkens on skin.</p>
+          </div>
+          <div class="note-panel" role="tabpanel" id="note-panel-base" aria-labelledby="note-tab-base" data-note-panel-text="base" hidden>
+            <h3>Frankincense</h3>
+            <p class="note-mood">smoke, honey and old stone</p>
+            <p>The base is a resin tapped from old trees and rested for a year: smoke, honey and old stone. It is why a Mirevale scent still whispers on a scarf a week later.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ GARDEN ============ -->
+  <section class="garden section" id="garden">
+    <div class="container split">
+      <div class="split-media reveal-clip" data-parallax="0.08">
+        <img src="assets/img/greenhouse.png" alt="Mirevale's Victorian glasshouse at blue hour in the hills above Lake Como" width="1344" height="768" loading="lazy">
+      </div>
+      <div class="split-copy">
+        <div class="section-head reveal">
+          <p class="eyebrow">The Garden</p>
+          <h2>A glasshouse that only wakes at night</h2>
+        </div>
+        <p class="reveal">High in the hills above Lake Como, forty-two botanical species grow under our Victorian glass — moonflower, night orchid, black fig, frankincense from potted trees we have kept since the maison began.</p>
+        <p class="reveal">Everything is harvested between midnight and three in the morning, when night-blooming flowers reach peak scent. What is cut before dawn is lost; what is cut after three has already begun to turn.</p>
+        <ol class="timeline" id="garden-timeline">
+          <li class="timeline-step reveal" tabindex="0"><span class="tl-num">01</span><strong>Grow</strong><small>Under glass, no artificial light after dusk.</small></li>
+          <li class="timeline-step reveal" tabindex="0"><span class="tl-num">02</span><strong>Harvest at midnight</strong><small>Flowers picked at their scent peak, 00:00–03:00.</small></li>
+          <li class="timeline-step reveal" tabindex="0"><span class="tl-num">03</span><strong>Distil for 11 nights</strong><small>Slow copper stills, one essence at a time.</small></li>
+          <li class="timeline-step reveal" tabindex="0"><span class="tl-num">04</span><strong>Rest for one season</strong><small>The concentrate sleeps before it becomes perfume.</small></li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ ATELIER ============ -->
+  <section class="atelier section" id="atelier">
+    <div class="container atelier-grid">
+      <figure class="atelier-media reveal-clip" data-parallax="0.1">
+        <img src="assets/img/atelier.png" alt="Perfumer's hands holding a pipette over amber glass in the Mirevale atelier" width="1024" height="1280" loading="lazy">
+      </figure>
+      <blockquote class="atelier-card glass reveal">
+        <p class="atelier-quote">“We don’t design perfumes.<br><em>We wait for them.”</em></p>
+        <footer>— Elena Varo, founding perfumer</footer>
+      </blockquote>
+
+      <div class="faq" id="faq">
+        <h3 class="faq-title reveal">Questions, answered</h3>
+        <div class="accordion reveal" data-accordion>
+          <button class="acc-trigger" type="button" aria-expanded="false" aria-controls="faq-1">How long does a fragrance last on skin?<span class="acc-icon" aria-hidden="true"></span></button>
+          <div class="acc-panel" id="faq-1" hidden><p>Eight to twelve hours. Our concentrates are kept at extrait strength (22–26%), and the resin base holds the lighter night-flower notes down. On fabric and hair, a single morning's wear still carries into the next night.</p></div>
+        </div>
+        <div class="accordion reveal" data-accordion>
+          <button class="acc-trigger" type="button" aria-expanded="false" aria-controls="faq-2">Are your ingredients natural?<span class="acc-icon" aria-hidden="true"></span></button>
+          <div class="acc-panel" id="faq-2" hidden><p>Ninety-four percent, by weight. Everything we can grow or buy as a raw botanical, we do. The remainder is a small set of nature-identical molecules we use only where a natural version would be unsustainable — like genuine oakmoss, which is restricted.</p></div>
+        </div>
+        <div class="accordion reveal" data-accordion>
+          <button class="acc-trigger" type="button" aria-expanded="false" aria-controls="faq-3">Do you ship worldwide?<span class="acc-icon" aria-hidden="true"></span></button>
+          <div class="acc-panel" id="faq-3" hidden><p>We ship to 48 countries from Como, with insured carriers and customs paperwork handled for you. Alcohol-based perfumes cannot fly to a handful of destinations; at checkout we show the ground-shipping options for those.</p></div>
+        </div>
+        <div class="accordion reveal" data-accordion>
+          <button class="acc-trigger" type="button" aria-expanded="false" aria-controls="faq-4">Can I return an opened bottle?<span class="acc-icon" aria-hidden="true"></span></button>
+          <div class="acc-panel" id="faq-4" hidden><p>Yes — within 30 days, even if opened, as long as at least half remains. Scent is skin-deep and personal; if a fragrance doesn't live with you, send it back and we will refund it or exchange it for a consultation.</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ QUIZ ============ -->
+  <section class="quiz section" id="finder">
+    <div class="container quiz-card glass reveal">
+      <div class="quiz-head">
+        <p class="eyebrow">Scent finder</p>
+        <h2>Find your nocturne</h2>
+        <div class="quiz-progress" aria-hidden="true"><span id="quiz-bar"></span></div>
+      </div>
+
+      <form class="quiz-body" id="quiz-form">
+        <fieldset class="quiz-q is-active" data-q="0">
+          <legend>The time you feel most yourself</legend>
+          <div class="chips">
+            <button class="chip" type="button" data-vote="nocturne" aria-pressed="false">Dawn</button>
+            <button class="chip" type="button" data-vote="verdigris" aria-pressed="false">Dusk</button>
+            <button class="chip" type="button" data-vote="ember" aria-pressed="false">Midnight</button>
+          </div>
+        </fieldset>
+        <fieldset class="quiz-q" data-q="1" hidden>
+          <legend>You are drawn to</legend>
+          <div class="chips">
+            <button class="chip" type="button" data-vote="nocturne" aria-pressed="false">Flowers</button>
+            <button class="chip" type="button" data-vote="verdigris" aria-pressed="false">Forests</button>
+            <button class="chip" type="button" data-vote="ember" aria-pressed="false">Fire</button>
+          </div>
+        </fieldset>
+        <fieldset class="quiz-q" data-q="2" hidden>
+          <legend>The intensity you want</legend>
+          <div class="chips">
+            <button class="chip" type="button" data-vote="nocturne" aria-pressed="false">Whisper</button>
+            <button class="chip" type="button" data-vote="verdigris" aria-pressed="false">Presence</button>
+            <button class="chip" type="button" data-vote="ember" aria-pressed="false">Trail</button>
+          </div>
+        </fieldset>
+
+        <div class="quiz-result" id="quiz-result" hidden>
+          <img id="quiz-result-img" src="assets/img/scent-nocturne.png" alt="" width="768" height="960" loading="lazy">
+          <div>
+            <p class="card-family" id="quiz-result-family">Floral</p>
+            <h3 id="quiz-result-name">Nocturne</h3>
+            <p class="card-notes" id="quiz-result-notes">Night cereus, pear skin, white musk</p>
+            <div class="card-buy">
+              <span class="price" id="quiz-result-price" data-base-price="185">€185</span>
+              <button class="btn btn-primary btn-sm" type="button" id="quiz-result-add">Add to bag</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="quiz-nav">
+          <button class="btn btn-ghost btn-sm" type="button" id="quiz-back" disabled>Back</button>
+          <button class="btn btn-primary btn-sm" type="button" id="quiz-next" disabled>Next</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="quiz-retake" hidden>Retake</button>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <!-- ============ JOURNAL ============ -->
+  <section class="journal section" id="journal">
+    <div class="container">
+      <div class="section-head reveal">
+        <p class="eyebrow">Journal</p>
+        <h2>From the night garden notebook</h2>
+      </div>
+      <div class="journal-grid">
+        <article class="journal-card reveal">
+          <a class="journal-link" href="#journal" data-article="0">
+            <div class="journal-media"><img src="assets/img/greenhouse.png" alt="" width="1344" height="768" loading="lazy"></div>
+            <p class="journal-meta">Field notes · 4 min read</p>
+            <h3>Why moonflowers only bloom for one night</h3>
+            <span class="journal-arrow" aria-hidden="true">Read →</span>
+          </a>
+        </article>
+        <article class="journal-card reveal">
+          <a class="journal-link" href="#journal" data-article="1">
+            <div class="journal-media"><img src="assets/img/atelier.png" alt="" width="1024" height="1280" loading="lazy"></div>
+            <p class="journal-meta">Atelier · 6 min read</p>
+            <h3>Inside eleven nights of distillation</h3>
+            <span class="journal-arrow" aria-hidden="true">Read →</span>
+          </a>
+        </article>
+        <article class="journal-card reveal">
+          <a class="journal-link" href="#journal" data-article="2">
+            <div class="journal-media"><img src="assets/img/texture.png" alt="" width="1344" height="768" loading="lazy"></div>
+            <p class="journal-meta">Rituals · 3 min read</p>
+            <h3>The quiet art of layering scent</h3>
+            <span class="journal-arrow" aria-hidden="true">Read →</span>
+          </a>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ NEWSLETTER ============ -->
+  <section class="newsletter section" id="newsletter">
+    <div class="container newsletter-inner glass reveal">
+      <div>
+        <p class="eyebrow">Newsletter</p>
+        <h2>Letters from the night garden</h2>
+        <p class="section-sub">A few times a year: harvest nights, new essences, and the odd poem. Never anything else.</p>
+      </div>
+      <form id="newsletter-form" novalidate>
+        <div class="field">
+          <label class="sr-only" for="nl-email">Email address</label>
+          <input id="nl-email" name="email" type="email" placeholder="you@example.com" autocomplete="email" required aria-describedby="nl-error">
+          <button class="btn btn-primary" type="submit">Subscribe</button>
+        </div>
+        <p class="field-error" id="nl-error" role="alert" hidden>Please enter a valid email address.</p>
+      </form>
+      <p class="nl-success" id="nl-success" hidden>Welcome. Your first letter arrives at the next new moon.</p>
+    </div>
+  </section>
+</main>
+
+<!-- ============ FOOTER ============ -->
+<footer class="site-footer">
+  <div class="container footer-top">
+    <div class="footer-brand">
+      <a class="brand" href="#top" aria-label="Mirevale — back to top">
+        <img class="brand-logo" src="assets/img/logo.png" alt="" width="40" height="40">
+        <span class="brand-word">MIREVALE</span>
+      </a>
+      <p>Botanical perfume distilled from the night garden, in Como, since 2019.</p>
+      <div class="socials">
+        <a class="social-link" href="#footer" data-social="Instagram" aria-label="Mirevale on Instagram"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="2.5" y="2.5" width="13" height="13" rx="4" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="9" cy="9" r="3.2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="13.2" cy="4.8" r="0.9" fill="currentColor"/></svg></a>
+        <a class="social-link" href="#footer" data-social="Pinterest" aria-label="Mirevale on Pinterest"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7.6 15l1.6-6m-.4 2.4c-.3-.5-.5-1.1-.5-1.8a2.3 2.3 0 114.6 0c0 1.9-1.1 3.4-2.5 3.4-.7 0-1.2-.5-1.2-1.2" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></a>
+        <a class="social-link" href="#footer" data-social="TikTok" aria-label="Mirevale on TikTok"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9.5 3v9.2a2.6 2.6 0 11-2.2-2.56M9.5 3c.5 2 1.9 3.2 4 3.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></a>
+        <a class="social-link" href="#footer" data-social="YouTube" aria-label="Mirevale on YouTube"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="4.5" width="14" height="9" rx="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.2l3.4 1.8L8 10.8z" fill="currentColor"/></svg></a>
+      </div>
+    </div>
+    <nav class="footer-cols" aria-label="Footer">
+      <div>
+        <h4>Shop</h4>
+        <ul>
+          <li><a href="#collection">Nocturne</a></li>
+          <li><a href="#collection">Verdigris</a></li>
+          <li><a href="#collection">Ember Vespers</a></li>
+          <li><a href="#collection">Discovery Set</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>Maison</h4>
+        <ul>
+          <li><a href="#garden">The Garden</a></li>
+          <li><a href="#atelier">Atelier</a></li>
+          <li><a href="#journal">Journal</a></li>
+          <li><a href="#finder">Scent finder</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>Help</h4>
+        <ul>
+          <li><a href="#atelier">FAQ</a></li>
+          <li><button class="link-btn" type="button" data-modal-open="modal-consultation">Book a consultation</button></li>
+          <li><a href="#newsletter">Newsletter</a></li>
+          <li><a href="#collection">Shipping &amp; returns</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>Visit</h4>
+        <ul>
+          <li>Atelier Mirevale</li>
+          <li>Via dei Giardini 14</li>
+          <li>Como, Italy</li>
+          <li>By appointment, dusk–late</li>
+        </ul>
+      </div>
+    </nav>
+  </div>
+  <div class="container footer-bottom">
+    <p>© 2026 Mirevale. All rights reserved.</p>
+    <button class="back-top" id="back-top" type="button">Back to top
+      <svg width="12" height="12" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 7l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+    </button>
+  </div>
+</footer>
+
+<!-- ============ MODALS ============ -->
+<div class="modal" id="modal-consultation" hidden>
+  <div class="modal-backdrop" data-modal-close></div>
+  <div class="modal-card glass" role="dialog" aria-modal="true" aria-labelledby="consult-title">
+    <button class="icon-btn modal-close" type="button" data-modal-close aria-label="Close dialog">
+      <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4l12 12M16 4L4 16" stroke="currentColor" stroke-width="1.6"/></svg>
+    </button>
+    <div class="modal-body" data-modal-stage="form">
+      <p class="eyebrow">Consultation</p>
+      <h3 id="consult-title">Book a scent consultation</h3>
+      <p class="section-sub">An hour in the atelier or over video, with our perfumers and the night's harvest on the table.</p>
+      <form id="consult-form" novalidate>
+        <div class="form-row">
+          <div class="form-field">
+            <label for="c-name">Name</label>
+            <input id="c-name" name="name" type="text" autocomplete="name" required>
+          </div>
+          <div class="form-field">
+            <label for="c-email">Email</label>
+            <input id="c-email" name="email" type="email" autocomplete="email" required>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-field">
+            <label for="c-date">Preferred date</label>
+            <input id="c-date" name="date" type="date" required>
+          </div>
+          <div class="form-field">
+            <label for="c-mode">Format</label>
+            <select id="c-mode" name="mode">
+              <option>In atelier</option>
+              <option>Video call</option>
+            </select>
+          </div>
+        </div>
+        <p class="field-error" id="consult-error" role="alert" hidden>Please fill in your name, a valid email and a date.</p>
+        <button class="btn btn-primary" type="submit">Request appointment</button>
+      </form>
+    </div>
+    <div class="modal-body" data-modal-stage="success" hidden>
+      <p class="eyebrow">Requested</p>
+      <h3>Thank you — we’ll write within two nights.</h3>
+      <p class="section-sub">A note with available dusk hours will reach your inbox shortly.</p>
+      <button class="btn btn-ghost" type="button" data-modal-close>Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="modal-journal" hidden>
+  <div class="modal-backdrop" data-modal-close></div>
+  <div class="modal-card glass" role="dialog" aria-modal="true" aria-labelledby="journal-title">
+    <button class="icon-btn modal-close" type="button" data-modal-close aria-label="Close dialog">
+      <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4l12 12M16 4L4 16" stroke="currentColor" stroke-width="1.6"/></svg>
+    </button>
+    <div class="modal-body">
+      <p class="eyebrow" id="journal-meta">Field notes · 4 min read</p>
+      <h3 id="journal-title">Why moonflowers only bloom for one night</h3>
+      <div class="journal-article" id="journal-article"></div>
+      <p class="demo-note">Sample article text — demo modal.</p>
+      <button class="btn btn-ghost" type="button" data-modal-close>Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script src="js/main.js"></script>
+</body>
+</html>

@@ -1,8 +1,8 @@
 {
- "generated": "2026-10-28",
+ "generated": "2026-10-29",
  "app": {
   "name": "Model Loom",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "license": "MIT"
  },
  "electron": {
@@ -39,7 +39,7 @@
   },
   {
    "name": "@anthropic-ai/sdk",
-   "version": "1.1.0",
+   "version": "1.3.0",
    "license": "Apache-2.0",
    "proprietary": false,
    "homepage": "https://github.com/anthropics/anthropic-sdk-typescript",
@@ -72,6 +72,33 @@
    "homepage": "https://modelcontextprotocol.io",
    "author": "Anthropic, PBC (https://anthropic.com)",
    "text": "MIT License\n\nCopyright (c) 2024 Anthropic, PBC\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE."
+  },
+  {
+   "name": "@openai/codex",
+   "version": "0.165.0",
+   "license": "Apache-2.0",
+   "proprietary": false,
+   "homepage": "https://github.com/openai/codex",
+   "author": "",
+   "text": ""
+  },
+  {
+   "name": "@openai/codex",
+   "version": "0.165.0-darwin-arm64",
+   "license": "Apache-2.0",
+   "proprietary": false,
+   "homepage": "https://github.com/openai/codex",
+   "author": "",
+   "text": ""
+  },
+  {
+   "name": "@openai/codex",
+   "version": "0.165.0-win32-x64",
+   "license": "Apache-2.0",
+   "proprietary": false,
+   "homepage": "https://github.com/openai/codex",
+   "author": "",
+   "text": ""
   },
   {
    "name": "@opentelemetry/api",
@@ -273,7 +300,7 @@
   },
   {
    "name": "encodeurl",
-   "version": "2.0.0",
+   "version": "2.0.1",
    "license": "MIT",
    "proprietary": false,
    "homepage": "pillarjs/encodeurl",
@@ -354,7 +381,7 @@
   },
   {
    "name": "express-rate-limit",
-   "version": "8.7.1",
+   "version": "8.7.2",
    "license": "MIT",
    "proprietary": false,
    "homepage": "https://github.com/express-rate-limit/express-rate-limit",
@@ -471,7 +498,7 @@
   },
   {
    "name": "hono",
-   "version": "4.13.13",
+   "version": "4.13.14",
    "license": "MIT",
    "proprietary": false,
    "homepage": "https://hono.dev",
@@ -507,7 +534,7 @@
   },
   {
    "name": "ip-address",
-   "version": "10.7.4",
+   "version": "10.7.5",
    "license": "MIT",
    "proprietary": false,
    "homepage": "https://github.com/beaugunderson/ip-address",
@@ -543,7 +570,7 @@
   },
   {
    "name": "jose",
-   "version": "6.2.13",
+   "version": "6.2.14",
    "license": "MIT",
    "proprietary": false,
    "homepage": "https://github.com/panva/jose",
@@ -741,7 +768,7 @@
   },
   {
    "name": "qs",
-   "version": "6.16.1",
+   "version": "6.17.1",
    "license": "BSD-3-Clause",
    "proprietary": false,
    "homepage": "https://github.com/ljharb/qs",

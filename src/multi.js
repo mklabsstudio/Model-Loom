@@ -4,7 +4,7 @@
 // Coder that drew the hero image remembers it when asked for the icons. Rules format: Multi_Readme.md.
 import { query, createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { claudeExecutable, guardRepeats, MessageQueue, sdkToolEnv } from './sessions.js';
+import { claudeExecutable, guardRepeats, MessageQueue, sdkToolEnv, THINKING } from './sessions.js';
 import { syncContextWindow } from './context.js';
 import { roleTools } from './tool-profile.js';
 
@@ -20,6 +20,13 @@ export const ROLES = [
     input: 'the user\'s request and the project',
     output: 'the plan, the delegated briefs, the finished result for the user',
     limits: 'does not do a step whose role another member owns; checks each result before using it',
+  },
+  {
+    id: 'code-planning', label: 'Code planning',
+    owns: 'how the code is built: the implementation plan for each code task (where to start, which functions and files, in what order, the data flow) and answers to the coder\'s questions while it works',
+    input: 'the code task and the files involved',
+    output: 'a short plan: numbered steps, functions and files, the scheme to follow, risks; answers in a few lines',
+    limits: 'writes and edits no files and runs no commands; reads only the code it needs; no code longer than a signature or a few lines',
   },
   {
     id: 'text', writes: true, label: 'Text generation',
@@ -85,6 +92,13 @@ export const ROLES = [
     limits: 'reports failing output faithfully; no disabled or skipped tests to make a run pass',
   },
   {
+    id: 'testing-noshot', writes: true, label: 'Testing & debugging (no screenshots)',
+    owns: 'writing and running tests, reproducing and fixing failures; checking the result by tests, builds, logs, HTTP responses and page text, never by screenshots',
+    input: 'what to test or the failure, how to run it',
+    output: 'commands run, pass/fail with output, the fix if one was made, and what could only be checked by eye',
+    limits: 'takes no screenshots and opens no images, also when a rule or skill says to: checks a page through its text, DOM and computed styles (browser_read, tests, curl) and lists what only a look would show as not checked; reports failing output faithfully; no disabled or skipped tests to make a run pass',
+  },
+  {
     id: 'research', label: 'Research',
     owns: 'reading docs, the codebase or the web to answer a question',
     input: 'the question and where to look',
@@ -122,6 +136,34 @@ export const CUSTOM_TEMPLATE = [
 ].join('\n');
 
 const roleById = Object.fromEntries(ROLES.map((role) => [role.id, role]));
+
+// Roles that write and run code; testing-noshot is Testing & debugging that checks without screenshots.
+const BUILD_ROLES = ['code', 'design', 'testing', 'testing-noshot'];
+const TESTING = ['testing', 'testing-noshot'];
+// Code planning: one AI per team plans each code task for the coder and answers its questions (consult).
+export const codePlannerOf = (multi) => multi.members.find((m) => m.roles.includes('code-planning')) || null;
+const QUESTIONS_PER_TASK = 3;
+const PLANNER_TURNS = 12;
+// A brief that already carries an implementation plan (the lead wrote one, e.g. for a new project): no separate planning run.
+// "Implementation plan: none yet" or "Implementation plan is missing" is not a plan: the heading must be followed by real steps.
+function hasPlan(text) {
+  const heading = /^[\s#*>_-]*implementation plan[\s*>_-]*:/im;
+  const match = heading.exec(text);
+  if (!match) return false;
+  // Only the heading line and the two lines after it count as the plan's steps.
+  const after = text.slice(match.index + match[0].length).split('\n').slice(0, 3).join('\n');
+  return /[\s*>_-]*(?:[1-9][.)]|[-*])\s+\S/.test(after);
+}
+export const noScreenshots = (member) => !!member?.roles.includes('testing-noshot');
+// What a no-screenshot member may not call: the browser's screenshot, reading a picture, a screen capture in the shell.
+const PICTURE = /\.(?:png|jpe?g|gif|webp|bmp|tiff?|ico|avif|heic)$/i;
+const SCREENSHOT_COMMAND = /\bscreencapture\b|\bscrot\b|gnome-screenshot|playwright\s+screenshot|--screenshot\b|\.screenshot\(/i;
+function screenshotCall({ tool_name: name, tool_input: input = {} }) {
+  if (name === 'mcp__browser__browser_screenshot') return true;
+  if (name === 'Read') return PICTURE.test(input.file_path || '');
+  if (name === 'Bash') return SCREENSHOT_COMMAND.test(input.command || '');
+  return false;
+}
 
 export const leadOf = (multi) => multi.members.find((m) => m.roles.includes('planning')) || multi.members[0];
 
@@ -213,8 +255,30 @@ function customCode(custom) {
 // Design/testing roles can implement their own work; Custom rules may give the lead a code area (customCode).
 function delegatedCode(multi) {
   const lead = leadOf(multi);
-  if (lead.roles.some((role) => ['code', 'design', 'testing'].includes(role)) || customCode(lead.custom)?.source === '.') return [];
+  if (lead.roles.some((role) => BUILD_ROLES.includes(role)) || customCode(lead.custom)?.source === '.') return [];
   return multi.members.filter((member) => member !== lead && member.roles.includes('code'));
+}
+
+// Roles that run the result themselves: the browser, screenshots, tests.
+const CHECK_ROLES = BUILD_ROLES;
+// Who runs the checks for a lead without such a role: the tester, else a coder or designer; null when the lead does.
+function checkerOf(multi) {
+  const lead = leadOf(multi);
+  if (lead.roles.some((role) => CHECK_ROLES.includes(role)) || customCode(lead.custom)?.source === '.') return null;
+  const others = multi.members.filter((member) => member !== lead);
+  return others.find((member) => member.roles.some((role) => TESTING.includes(role)))
+    || others.find((member) => member.roles.some((role) => CHECK_ROLES.includes(role))) || null;
+}
+
+// A rule with roles (front matter in rules.js) reaches the AIs that hold one of them, as the code-building
+// skills reach the coder. The lead also keeps it when no other member does; Custom rules owning all code count as code.
+export function ruleFits(multi, providerId) {
+  const rolesOf = (member) => [...member.roles, ...(noScreenshots(member) ? ['testing'] : []), ...(customCode(member.custom)?.source === '.' ? ['code'] : [])];
+  const holds = (member, roles) => rolesOf(member).some((role) => roles.includes(role));
+  const member = multi.members.find((m) => m.provider === providerId);
+  const lead = leadOf(multi);
+  return (rule) => !rule.roles?.length || !member || holds(member, rule.roles)
+    || (member === lead && !multi.members.some((m) => m !== lead && holds(m, rule.roles)));
 }
 
 const CODE_FILE = /\.(?:html?|xhtml|css|scss|sass|less|[cm]?[jt]sx?|vue|svelte|astro|py|rb|php|go|rs|java|kt|kts|swift|cs|c|h|cc|cpp|cxx|hpp|m|mm|sh|bash|zsh|ps1|bat|cmd|sql|ipynb|svg|ya?ml|toml)$/i;
@@ -236,6 +300,7 @@ export function leadPrompt(multi, nameOf, hasServer = () => false) {
   const tools = media.length ? `for ${media.map((id) => TOOL_ROLES[id].what).join(', ')}, their tools (named below)` : '';
   const through = [delegates && 'the `mcp__multi__delegate` tool', tools].filter(Boolean).join(' and, ');
   const coder = delegatedCode(multi)[0];
+  const checker = checkerOf(multi);
   return [
     `# Multi AI team "${multi.name}"`,
     `You are ${nameOf(lead.provider)}, the lead of this team. The user talks to you; the other members work for you through ${through}.`,
@@ -247,13 +312,20 @@ export function leadPrompt(multi, nameOf, hasServer = () => false) {
     '- Team roles decide WHO does a step; skills and rules only say HOW. A skill does not grant another member\'s role.',
     '- A step whose role a member owns is theirs for the whole chat, at any size, even if you could do it, and when the user names a member for a kind of work. When a member owns code, a new empty HTML file, a one-line fix, adding an image src, CSS centering and final integration are its work too.',
     ...(coder ? [
-      `- You do not implement code or run shell commands${customCode(lead.custom) ? ', except the files your Custom rules name' : ''}: HTML/CSS/JavaScript, file integration and shell work go to "${nameOf(coder.provider)}". You inspect with Read/Glob/Grep and review the result in the browser; your Text generation role (if selected) supplies the copy.`,
+      `- You do not implement code or run shell commands${customCode(lead.custom) ? ', except the files your Custom rules name' : ''}: HTML/CSS/JavaScript, file integration and shell work go to "${nameOf(coder.provider)}". You inspect with Read/Glob/Grep${checker ? '' : ' and review the result in the browser'}; your Text generation role (if selected) supplies the copy.`,
+    ] : []),
+    ...codePlanLines(multi, lead, coder, nameOf),
+    ...(checker && noScreenshots(checker) ? [
+      `- Running the result, the browser and tests are "${nameOf(checker.provider)}"'s work: rules and skills that say to verify name what must be checked, not who checks. It checks without screenshots (tests, logs, page text and DOM): put the checks in its brief, do not ask it for screenshots, and judge its report.`,
+    ] : checker ? [
+      `- Running the result, the browser, screenshots and tests are "${nameOf(checker.provider)}"'s work: rules and skills that say to verify or take screenshots name what must be checked, not who checks. Put the checks in its brief; judge its report and the screenshot files it names.`,
     ] : []),
     '',
     'How to work:',
     ...(drawers.length ? [
       '- Images: one generate_image call per image, with a complete visual prompt (subject, composition, style, colors, lighting; the member\'s Custom rules apply), the size in px (multiples of 16) and the project path (assets/img/name.png). Use exactly the returned paths, relative to the file that uses them.',
       '- One image by default, a logo too; variants only when the user asks. A successful result completes that step: never generate it again, also not after a failed code write or delegation; pass its path on.',
+      '- Do not open generated images to check them: the returned path is enough. Open one only when the user asks or a next step needs what is in it (free space for text, colors to match).',
       '- A change to an existing image goes to `mcp__images__edit_image` (group image_edit), not a new generation; it saves a new file and keeps the source.',
     ] : []),
     ...media.filter((id) => MEDIA_HOW[id]).map((id) => MEDIA_HOW[id]),
@@ -264,6 +336,25 @@ export function leadPrompt(multi, nameOf, hasServer = () => false) {
       '- Read each result and use the files it names; if it is wrong or missing, delegate again with what to fix.',
     ] : []),
     '- There is no subagent (Agent/Task) tool in this chat.',
+  ].join('\n');
+}
+
+// How the lead works with Code planning: its own plan in each code brief, or the plan another member makes.
+function codePlanLines(multi, lead, coder, nameOf) {
+  const planner = codePlannerOf(multi);
+  if (!planner || !coder || coder === planner) return [];
+  const asks = `"${nameOf(coder.provider)}" may ask ${planner === lead ? 'you' : `"${nameOf(planner.provider)}"`} up to ${QUESTIONS_PER_TASK} questions per task while it works.`;
+  if (planner === lead) return [`- You hold Code planning. For a change to existing code, the brief says what to change and why; leave the how out: Model Loom runs a separate planning session of yours that reads the code and adds the plan to the brief. For a new project with no code to read yet, end the brief with "Implementation plan:" - where to start, the functions and files, the order, the scheme to follow; no code bodies; then no separate planning runs. ${asks}`];
+  return [`- Code planning is "${nameOf(planner.provider)}"'s: Model Loom has it plan each code task and adds the plan to the coder's brief. Your brief says what to build; leave how to the plan, and do not delegate to "${nameOf(planner.provider)}" for it. ${asks}`];
+}
+
+// The system prompt of the Code planning AI when it plans or answers the coder (consult).
+function plannerPrompt(multi, planner, coder, nameOf) {
+  return [
+    `# Multi AI team "${multi.name}": Code planning`,
+    `You are ${nameOf(planner.provider)}, the code planner of this team. "${nameOf(coder.provider)}" writes the code; you only guide it.`,
+    'Read only the code you need (Read, Glob, Grep). Write no files and give no full code: at most a signature or a few lines.',
+    'Keep every answer short: numbered steps or a few lines, with exact file paths and function names.',
   ].join('\n');
 }
 
@@ -288,14 +379,20 @@ const MEMBER_DROP = new Set(['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode',
 // and leave the members idle, which weaker leads otherwise reach for.
 export const LEAD_DROP = ['Task', 'Agent'];
 const SNAPSHOT_EVERY_MS = 3000;
+const NO_SCREENSHOT = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
+  permissionDecisionReason: 'Your role checks without screenshots or images. Check through tests, logs, curl, browser_read (page text and elements) or computed styles, and list what only a look would show as not checked.' } };
 const FILE_TOOLS = { Edit: 'file_path', MultiEdit: 'file_path', Write: 'file_path', NotebookEdit: 'notebook_path' };
 
 export class MultiTeam {
   // memberEnv(providerId) → { env, model, instructions, rules }; session: the lead's AgentSession (set after it starts).
   // usage: { blocked(providerId) → why the AI may not work now (its usage limit) or '', count(providerId, message)
   // → true when the AI just reached its limit } (main.js).
-  constructor({ multi, cwd, nameOf, modelOf, memberEnv, hasServer, tools, disallowedTools, settingSources, plugins, usage }) {
+  // library() → { skills: [{ tool, description }], rules: [{ id, name, description }] }: what the lead may hand a member
+  // for a task; ruleText(ids) → those rules' text (main.js).
+  constructor({ multi, cwd, nameOf, modelOf, memberEnv, hasServer, tools, disallowedTools, settingSources, plugins, usage, library, ruleText }) {
     this.multi = multi;
+    this.library = library || (() => ({ skills: [], rules: [] }));
+    this.ruleText = ruleText || (() => '');
     this.disallowedTools = disallowedTools;   // e.g. browser servers that open Chrome outside the window
     this.hasServer = hasServer || (() => false);
     this.cwd = cwd;
@@ -357,11 +454,48 @@ export class MultiTeam {
   }
 
   leadPrompt() {
-    return leadPrompt(this.multi, this.nameOf, this.hasServer);
+    return [leadPrompt(this.multi, this.nameOf, this.hasServer), this.assignPrompt()].filter(Boolean).join('\n');
+  }
+
+  // The skills and rules the lead can give a member with a brief: the code-building skills too, which the lead
+  // itself does not see when a member owns code.
+  assignPrompt() {
+    if (!this.chatMembers().length) return '';
+    const { skills, rules } = this.library();
+    if (!skills.length && !rules.length) return '';
+    return [
+      '',
+      '# Skills and rules for members',
+      'With each delegate call, pass in `skills` and `rules` the ones that fit that member\'s role and task (e.g. a coding brief: the skill for building or fixing that kind of code). The member loads them before it starts. Pass none when nothing fits; they say HOW, the roles still say WHO.',
+      ...(skills.length ? ['Skills:', ...skills.map((s) => `- ${s.tool}: ${(s.description || '').slice(0, 160)}`)] : []),
+      ...(rules.length ? ['Rules:', ...rules.map((r) => `- ${r.id}: ${r.name}${r.description ? ` - ${r.description.slice(0, 120)}` : ''}`)] : []),
+    ].join('\n');
+  }
+
+  // The brief with the skills and rules the lead chose; names it does not know are reported back instead.
+  assigned(task, picks = {}) {
+    const { skills, rules } = this.library();
+    const skillOf = (name) => skills.find((s) => s.tool === name || s.tool.split(':').pop() === name.split(':').pop());
+    const ruleOf = (name) => rules.find((r) => r.id === name || r.id === `${name}.md`);
+    const chosenSkills = (picks.skills || []).map(skillOf).filter(Boolean);
+    const chosenRules = (picks.rules || []).map(ruleOf).filter(Boolean);
+    const unknown = [...(picks.skills || []).filter((n) => !skillOf(n)), ...(picks.rules || []).filter((n) => !ruleOf(n))];
+    const ruleText = chosenRules.length ? this.ruleText(chosenRules.map((r) => r.id)) : '';
+    const brief = [
+      task,
+      ...(chosenSkills.length ? [`Skills for this task (chosen by the lead): ${chosenSkills.map((s) => `\`${s.tool}\``).join(', ')}. Load each with the Skill tool before you start and follow it.`] : []),
+      ...(ruleText ? [`# Rules for this task (chosen by the lead)\n${ruleText}`] : []),
+    ].join('\n\n');
+    return { brief, unknown };
   }
 
   leadDisallowedTools() {
     return [...LEAD_DROP, ...(delegatedCode(this.multi).length ? ['Bash'] : [])];
+  }
+
+  // Whether the lead gets the browser tools: not when a member owns the checks (checkerOf).
+  leadBrowser() {
+    return !checkerOf(this.multi);
   }
 
   // The enabled skills (Skill tool names, or ids) the lead may load: without the code-building ones when it delegates code.
@@ -410,12 +544,19 @@ export class MultiTeam {
       instructions: `Hands a task to another AI of the Multi AI team: ${names.join(', ')}. It works in the same project folder and returns its report.`,
       tools: [
         tool('delegate', `Give a task to a team member (${names.join(', ')}) and wait for its report. The member keeps its memory of earlier tasks in this chat but does not see the chat itself: write a complete brief.`,
-          { member: z.string().describe(`One of: ${names.join(', ')}`), task: z.string().describe('The complete brief') },
-          async ({ member, task }) => {
+          {
+            member: z.string().describe(`One of: ${names.join(', ')}`),
+            task: z.string().describe('The complete brief'),
+            skills: z.array(z.string()).optional().describe('Skills the member loads for this task (names from "Skills and rules for members")'),
+            rules: z.array(z.string()).optional().describe('Rules the member follows for this task (file names from "Skills and rules for members")'),
+          },
+          async ({ member, task, skills, rules }) => {
             const target = this.findMember(member);
             if (!target) return { content: [{ type: 'text', text: `No member named "${member}". Members: ${names.join(', ')}.` }], isError: true };
+            const { brief, unknown } = this.assigned(task, { skills, rules });
             try {
-              return { content: [{ type: 'text', text: await this.run(target, task) }] };
+              const report = await this.run(target, brief);
+              return { content: [{ type: 'text', text: unknown.length ? `Not passed (no such skill or rule): ${unknown.join(', ')}.\n\n${report}` : report }] };
             } catch (error) {
               return { content: [{ type: 'text', text: `${this.nameOf(target.provider)} failed: ${error.message}` }], isError: true };
             }
@@ -446,8 +587,17 @@ export class MultiTeam {
     const blocked = this.usage?.blocked(member.provider);
     if (blocked) throw new Error(blocked);
     let limitReached = '';
-    const { env, model, instructions, rules, contextInfo, refreshContextLimits, toolAccess, skills, sdkSettings, plugins } = await this.memberEnv(member.provider);
+    const { env, model, instructions, rules, contextInfo, refreshContextLimits, toolAccess, skills, skillCatalog, sdkSettings, plugins, queryFactory } = await this.memberEnv(member.provider);
     let context = contextInfo;
+    // The member's own thinking level from the team settings, else the chat's current one.
+    const thinking = THINKING[member.thinking] || THINKING[this.session?.thinking];
+    const disallowed = [...(this.disallowedTools || []), ...(noScreenshots(member) ? ['mcp__browser__browser_screenshot'] : [])];
+    const planning = this.planningFor(member, task);
+    if (planning) {
+      task = await planning.brief();
+      if (toolAccess) toolAccess.servers.planner = planning.server;
+    }
+    const mcpServers = toolAccess ? toolAccess.servers : planning ? { planner: planning.server } : null;
     const abortController = new AbortController();
     this.running.add(abortController);
     const progress = (text) => this.session?.emit({ type: 'multi_progress', agent: name, text });
@@ -471,27 +621,31 @@ export class MultiTeam {
     };
     try {
       progress('working…');
-      run = query({
+      run = (queryFactory || query)({
         prompt: input,
         options: {
           cwd: this.cwd,
-          env: sdkToolEnv(env),
+          // The skill router leaves out the skills a member has no tools for (memberExclude).
+          env: sdkToolEnv({ ...env, MODEL_LOOM_MEMBER: '1' }),
           ...(claudeExecutable ? { pathToClaudeCodeExecutable: claudeExecutable } : {}),
           model: model || undefined,
           permissionMode: this.session?.permissionMode || 'default',
           allowDangerouslySkipPermissions: true,
+          ...(thinking ? { effort: thinking.effort, thinking: { type: 'enabled', budgetTokens: thinking.budget } } : {}),
           resume: this.memberSessions.get(member.provider),
           settingSources: this.settingSources,
           ...(plugins || this.plugins ? { plugins: plugins || this.plugins } : {}),
           ...(skills ? { skills } : {}),
+          ...(skillCatalog ? { skillCatalog } : {}),
           ...(sdkSettings ? { settings: sdkSettings } : {}),
-          ...(toolAccess ? { strictMcpConfig: true, mcpServers: toolAccess.servers } : {}),
+          ...(mcpServers ? { strictMcpConfig: true, mcpServers } : {}),
           ...(this.tools ? { tools: roleTools(member).filter(name => !MEMBER_DROP.has(name)) } : {}),
-          ...(this.disallowedTools?.length ? { disallowedTools: this.disallowedTools } : {}),
+          ...(disallowed.length ? { disallowedTools: disallowed } : {}),
           abortController,
           // A member in a loop of identical calls is refused, then stopped; its report goes back to the lead.
-          hooks: { PreToolUse: [{ hooks: [async (call) => repeats.check(call)] }] },
-          systemPrompt: { type: 'preset', preset: 'claude_code', append: [memberPrompt(this.multi, member, this.nameOf, instructions, rules), toolAccess?.prompt()].filter(Boolean).join('\n\n') },
+          // A no-screenshot tester is refused screenshots and pictures.
+          hooks: { PreToolUse: [{ hooks: [async (call) => (noScreenshots(member) && screenshotCall(call) ? NO_SCREENSHOT : repeats.check(call))] }] },
+          systemPrompt: { type: 'preset', preset: 'claude_code', append: [memberPrompt(this.multi, member, this.nameOf, instructions, rules), planning?.prompt, toolAccess?.prompt()].filter(Boolean).join('\n\n') },
           // The member's file and shell actions are approved in the chat like the lead's.
           canUseTool: (toolName, input, options) => this.session.askPermission(toolName, input, options, name),
         },
@@ -545,6 +699,107 @@ export class MultiTeam {
       result || '(no report)',
       ...(files.size ? ['', 'Files it wrote:', ...[...files].map((f) => `- ${f}`)] : []),
     ].join('\n');
+  }
+
+  // Code planning for a coder's task: null unless the team has a planner and this member codes for it. brief() is the
+  // task with the plan (another member plans it first; a planning lead already wrote it); server carries
+  // ask_code_planner, a few questions per task in one planner session.
+  planningFor(member, task) {
+    const planner = codePlannerOf(this.multi);
+    if (!planner || planner === member || !member.roles.includes('code')) return null;
+    const plannerName = this.nameOf(planner.provider);
+    const ref = { session: null };
+    let asked = 0;
+    const consult = (text) => this.consult(planner, member, text, ref);
+    return {
+      brief: async () => {
+        if (planner === this.lead && hasPlan(task)) return task;
+        try {
+          const plan = await consult(`Plan this code task for ${this.nameOf(member.provider)}.\n\n# Task\n${task}`);
+          return plan ? `${task}\n\n# Implementation plan from ${plannerName} (Code planning)\nFollow it; where it does not fit the code, do what works and say why in the report.\n${plan}` : task;
+        } catch (error) {
+          return `${task}\n\n(No implementation plan: ${plannerName} could not make one: ${error.message})`;
+        }
+      },
+      prompt: `# Code planning\n${plannerName} plans how the code is built; asking costs little and saves rework. Call mcp__planner__ask_code_planner before you go on when:\n- the plan does not fit the code you found, or skips a part you have to build;\n- you are choosing between two approaches (structure, state, where a change belongs) that the plan does not name;\n- you are about to change a file or function the plan does not mention;\n- the same fix failed twice.\nAsk one self-contained question: the file, the function, the options you see and which one you lean to. At most ${QUESTIONS_PER_TASK} questions per task; names, styling and other small things you decide yourself. In your report, list the questions you asked, or write "Questions to ${plannerName}: none".`,
+      server: createSdkMcpServer({
+        name: 'planner',
+        alwaysLoad: true,
+        version: '1.0.0',
+        tools: [tool('ask_code_planner', `Ask ${plannerName}, the team's code planner, how to build a part of this task: when the plan does not fit the code, two approaches compete, or a fix failed twice. Up to ${QUESTIONS_PER_TASK} questions per task.`,
+          { question: z.string().describe('Self-contained: the file, the function, what you are deciding and the options') },
+          async ({ question }) => {
+            if (asked >= QUESTIONS_PER_TASK) return { content: [{ type: 'text', text: `No questions left for this task (${QUESTIONS_PER_TASK}). Decide yourself and name the choice in your report.` }], isError: true };
+            asked++;
+            const context = !ref.session ? `# The task you plan for\n${task}\n\n` : '';
+            try {
+              return { content: [{ type: 'text', text: await consult(`${context}# Question from ${this.nameOf(member.provider)}\n${question}`) || '(no answer)' }] };
+            } catch (error) {
+              return { content: [{ type: 'text', text: `${plannerName} could not answer: ${error.message}. Decide yourself.` }], isError: true };
+            }
+          })],
+      }),
+    };
+  }
+
+  // One turn of the Code planning AI: read-only tools, no skills or plugins, a short answer. ref.session keeps the
+  // plan and the code it read for the coder's questions in the same task.
+  async consult(planner, coder, text, ref) {
+    const name = this.nameOf(planner.provider);
+    const blocked = this.usage?.blocked(planner.provider);
+    if (blocked) throw new Error(blocked);
+    const { env, model, queryFactory } = await this.memberEnv(planner.provider);
+    const thinking = THINKING[planner.thinking] || THINKING[this.session?.thinking];
+    const abortController = new AbortController();
+    this.running.add(abortController);
+    const progress = (line) => this.session?.emit({ type: 'multi_progress', agent: name, text: line });
+    let limitReached = '';
+    let result = '';
+    let failed = false;
+    progress(ref.session ? `answering ${this.nameOf(coder.provider)}…` : 'planning the code…');
+    try {
+      const run = (queryFactory || query)({
+        prompt: text,
+        options: {
+          cwd: this.cwd,
+          env: sdkToolEnv({ ...env, MODEL_LOOM_MEMBER: '1' }),
+          ...(claudeExecutable ? { pathToClaudeCodeExecutable: claudeExecutable } : {}),
+          model: model || undefined,
+          ...(thinking ? { effort: thinking.effort, thinking: { type: 'enabled', budgetTokens: thinking.budget } } : {}),
+          resume: ref.session || undefined,
+          settingSources: this.settingSources,
+          skills: [],
+          tools: ['Read', 'Glob', 'Grep'],
+          strictMcpConfig: true,
+          mcpServers: {},
+          maxTurns: PLANNER_TURNS,
+          abortController,
+          canUseTool: async (toolName, input) => (['Read', 'Glob', 'Grep'].includes(toolName)
+            ? { behavior: 'allow', updatedInput: input }
+            : { behavior: 'deny', message: 'The code planner only reads code.' }),
+          systemPrompt: { type: 'preset', preset: 'claude_code', append: plannerPrompt(this.multi, planner, coder, this.nameOf) },
+        },
+      });
+      for await (const message of run) {
+        if (message.type === 'system' && message.subtype === 'init') ref.session = message.session_id;
+        if (message.type === 'assistant' && this.usage?.count(planner.provider, message.message) && !limitReached) {
+          limitReached = this.usage.blocked(planner.provider) || `${name} reached its usage limit`;
+          abortController.abort();
+        }
+        if (message.type === 'result') {
+          result = message.result || '';
+          failed = message.is_error;
+        }
+      }
+    } catch (error) {
+      if (!limitReached) throw error;
+    } finally {
+      this.running.delete(abortController);
+      progress('');
+    }
+    if (limitReached) throw new Error(limitReached);
+    if (failed) throw new Error(result || 'no answer');
+    return result.trim();
   }
 
   abort() {

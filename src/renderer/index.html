@@ -309,9 +309,6 @@
       <label class="check"><input name="openAtLogin" type="checkbox"> Open Model Loom at login
         <span class="hint">Starts with macOS, so your chats are a click away.</span>
       </label>
-      <label class="check"><input name="warmCache" type="checkbox"> Warm up the model before the first message
-        <span class="hint">On the new-chat screen a local or LAN model server reads the folder's system prompt and tools ahead of time, so the first answer starts sooner.</span>
-      </label>
       <label>Default permission mode
         <select name="permissionMode">
           <option value="default">Ask before changes</option>
@@ -389,6 +386,28 @@
           </div>
         </div>
         <p class="hint" data-i18n-html="claude-account-hint">Signed in with Claude Code's own <code>claude auth login</code> in the terminal, on Anthropic's page; Model Loom never sees your credentials. An AI with no address and no API key uses this account.</p>
+      </div>
+      <div id="codex-account" class="claude-account">
+        <div class="claude-account-head">
+          <span class="claude-account-title">Codex · ChatGPT account</span>
+          <span id="codex-account-state" class="claude-account-state" role="status" aria-live="polite">Not signed in</span>
+          <span class="claude-account-actions">
+            <button type="button" id="codex-signin" class="primary small">Sign in with ChatGPT</button>
+            <button type="button" id="codex-cancel" class="ghost small" hidden>Cancel sign-in</button>
+            <button type="button" id="codex-add-ai" class="primary small" hidden>Add models…</button>
+            <button type="button" id="codex-signout" class="ghost small" hidden>Sign out</button>
+          </span>
+        </div>
+        <div id="codex-models" class="claude-models" hidden>
+          <div id="codex-models-list" class="claude-models-list" aria-live="polite"></div>
+          <p class="hint">Models reported by Codex. Availability depends on your ChatGPT plan.</p>
+          <div class="claude-models-actions">
+            <button type="button" id="codex-models-cancel" class="ghost small">Cancel</button>
+            <button type="button" id="codex-models-add" class="primary small" disabled>Add</button>
+          </div>
+        </div>
+        <p class="hint" data-i18n-html="codex-account-hint">Sign in on OpenAI’s official website in your browser. No API key is needed. Codex stores login tokens in the system credential store (macOS Keychain or Windows Credential Manager); sign-in fails if secure storage is unavailable. Your password is never sent to Model Loom. This account is separate from other Codex installations.</p>
+        <p id="codex-account-error" class="error" role="alert" hidden></p>
       </div>
       <div id="ai-list" class="ai-list"></div>
       <div class="skills-toolbar">

@@ -7,7 +7,7 @@ export function roleTools(member, { lead = false, delegatedCode = false, agents 
   const custom = !!member?.custom?.trim();
   const tools = new Set(['Read', 'Glob', 'Grep', 'Skill']);
   if (lead) tools.add('AskUserQuestion');
-  if (custom || roles.some(r => ['code', 'design', 'testing'].includes(r))) {
+  if (custom || roles.some(r => ['code', 'design', 'testing', 'testing-noshot'].includes(r))) {
     for (const name of ['Write', 'Edit', 'Bash']) tools.add(name);
   } else if (roles.some(r => ['text', 'docs'].includes(r)) && !delegatedCode) {
     for (const name of ['Write', 'Edit']) tools.add(name);

@@ -1,7 +1,7 @@
 // Compresses a long chat for an AI with a smaller context window (a local model that cannot take a 1M-token chat).
 // Claude Code's own /compact asks the model to summarize the whole chat in one request, which such a model cannot
-// read. Here the chat is read in parts instead: first cleaned without any AI (thinking dropped, images and long tool
-// output cut), then summarized part by part, each request carrying the summary so far and the next part. The last
+// read. Here the chat is read in parts instead: thinking is dropped and images represented by markers; text and
+// tool output are read in full, part by part, each request carrying the summary so far and the next part. The last
 // turns stay word for word. The result goes into a fork of the chat in Claude Code's own compaction format (a
 // compact_boundary line and a summary message), so a resumed chat starts from the summary while the whole history
 // stays in the file and in the window.
@@ -40,16 +40,19 @@ export function activeChain(entries) {
   const byUuid = new Map();
   for (const entry of entries) if (entry.uuid) byUuid.set(entry.uuid, entry);
   const parent = new Map([...byUuid.values()].map((e) => [e.uuid, e.parentUuid || null]));
+  const preservedLeaves = new Map();
   for (const entry of entries) {
     const kept = entry.type === 'system' && entry.subtype === 'compact_boundary' && entry.compactMetadata?.preservedMessages;
     if (!kept?.uuids?.length || kept.uuids.some((id) => !byUuid.has(id))) continue;
+    preservedLeaves.set(kept.anchorUuid, kept.uuids.at(-1));
     let previous = kept.anchorUuid;
     for (const id of kept.uuids) {
       parent.set(id, previous);
       previous = id;
     }
   }
-  const leaf = [...entries].reverse().find((e) => e.uuid && !e.isSidechain && (e.type === 'user' || e.type === 'assistant'));
+  let leaf = [...entries].reverse().find((e) => e.uuid && !e.isSidechain && (e.type === 'user' || e.type === 'assistant'));
+  if (preservedLeaves.has(leaf?.uuid)) leaf = byUuid.get(preservedLeaves.get(leaf.uuid));
   const chain = [];
   const seen = new Set();
   for (let entry = leaf; entry && !seen.has(entry.uuid); entry = byUuid.get(parent.get(entry.uuid))) {
@@ -100,17 +103,17 @@ const resultText = (content) => (typeof content === 'string' ? content
 const toolInput = (input) => cut(JSON.stringify(input, (key, value) => (typeof value === 'string' && value.length > 400 ? cut(value, 400) : value)), TOOL_INPUT_MAX);
 
 // One message as plain text for the summarizing model, without thinking, images and most of the tool output.
-export function cleanMessage(entry) {
+export function cleanMessage(entry, { preserve = false } = {}) {
   if (entry.isMeta || (entry.type !== 'user' && entry.type !== 'assistant')) return '';
   const parts = [];
   for (const block of blocksOf(entry)) {
     if (block.type === 'text') {
       const text = block.text.trim();
       if (!text || (entry.type === 'user' && /^<(system-reminder|local-command|command-)/.test(text) && !text.startsWith('<command-name>'))) continue;
-      parts.push(cut(text, TEXT_MAX));
+      parts.push(preserve ? text : cut(text, TEXT_MAX));
     } else if (block.type === 'image') parts.push('[image]');
-    else if (block.type === 'tool_use') parts.push(`[tool call ${block.name}] ${toolInput(block.input)}`);
-    else if (block.type === 'tool_result') parts.push(`[tool result${block.is_error ? ', error' : ''}] ${cut(resultText(block.content).trim(), TOOL_RESULT_MAX)}`);
+    else if (block.type === 'tool_use') parts.push(`[tool call ${block.name}] ${preserve ? JSON.stringify(block.input) : toolInput(block.input)}`);
+    else if (block.type === 'tool_result') parts.push(`[tool result${block.is_error ? ', error' : ''}] ${preserve ? resultText(block.content).trim() : cut(resultText(block.content).trim(), TOOL_RESULT_MAX)}`);
   }
   if (!parts.length) return '';
   const who = entry.isCompactSummary ? 'earlier summary' : entry.type === 'user' ? (parts[0].startsWith('[tool result') ? 'tool' : 'user') : 'assistant';
@@ -209,7 +212,7 @@ export async function summarize(chain, { targetWindow, compressorWindow, ask, on
   const plan = budgets(targetWindow, compressorWindow);
   if (plan.chunk < 2000) throw new Error('The compressing AI\'s context window is too small for this target.');
   const { head, tail } = splitTail(chain, plan.tail);
-  const texts = head.map(cleanMessage).filter(Boolean);
+  const texts = head.map((entry) => cleanMessage(entry, { preserve: true })).filter(Boolean);
   const parts = chunks(texts, plan.chunk);
   let summary = '';
   for (let i = 0; i < parts.length; i++) {

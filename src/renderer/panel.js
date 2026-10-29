@@ -243,6 +243,10 @@
   let selectedChange = null;
   // Per folder: what the changes are compared with. Not set = all changes vs the default branch, '' = uncommitted.
   const compareBase = new Map();
+  // Per folder: files marked as viewed, by path and line counts, so a file that changes again shows up unviewed.
+  const viewed = new Map();
+  const viewedKey = (file) => `${file.path}\n${file.added}\n${file.removed}`;
+  const isViewed = (dir, file) => !!viewed.get(dir)?.has(viewedKey(file));
 
   // Debounced: a burst of tool results refreshes once.
   function refreshChanges() {
@@ -275,16 +279,57 @@
     $('changes-compare').innerHTML = `<span>${escapeHtml(changes.base || 'HEAD')}</span><span class="dim">→</span><span>working tree</span><span class="chev">⌄</span>`;
     $('changes-summary').innerHTML = `${changes.files.length} files · <span class="plus">+${changes.added}</span> <span class="minus">−${changes.removed}</span>`;
     $('changes-list').replaceChildren(...changes.files.map((file) => {
-      const row = el('li', file.path === selectedChange ? 'active' : '',
-        `<span class="file-name">${escapeHtml(file.path)}</span><span class="plus">+${file.added}</span><span class="minus">−${file.removed}</span>`);
+      const seen = isViewed(folder(), file);
+      const row = el('li', `${file.path === selectedChange ? 'active' : ''}${seen ? ' viewed' : ''}`,
+        `${seen ? '<span class="viewed-mark" aria-label="Viewed">✓</span>' : ''}<span class="file-name">${escapeHtml(file.path)}</span><span class="plus">+${file.added}</span><span class="minus">−${file.removed}</span>`);
       row.title = file.path;
       row.setAttribute('aria-expanded', String(file.path === selectedChange));
       // A second click on the open file folds its diff away.
       row.onclick = () => (file.path === selectedChange ? hideDiff() : showDiff(file.path));
+      row.oncontextmenu = (event) => {
+        event.preventDefault();
+        chat.openMenu({ getBoundingClientRect: () => ({ left: event.clientX, bottom: event.clientY }) }, changeMenu(file));
+      };
       return row;
     }));
     if (selectedChange && changes.files.some((f) => f.path === selectedChange)) showDiff(selectedChange);
     else $('changes-diff').replaceChildren();
+  }
+
+  // Right click on a changed file, as in Claude: Attach as context, Copy ›, Mark as viewed, Open file, Open in ›, Show in Finder.
+  function changeMenu(file) {
+    const dir = folder();
+    const full = `${dir}${dir.includes('\\') ? '\\' : '/'}${file.path}`;
+    const copy = (text, note) => async () => { await window.desk.clipboard.writeText(text); chat.showToast(note); };
+    const names = { terminal: 'Terminal', vscode: 'VS Code', cursor: 'Cursor' };
+    const windows = navigator.userAgent.includes('Windows');
+    const seen = isViewed(dir, file);
+    return [
+      { label: 'Attach as context', run: () => chat.addAttachments([{ kind: 'file', name: file.path.split('/').pop(), path: full }]) },
+      { label: 'Copy', submenu: async () => [
+        { label: 'Copy relative path', run: copy(file.path, 'Path copied') },
+        { label: 'Copy full path', run: copy(full, 'Path copied') },
+        { label: 'Copy diff', run: async () => copy(await window.desk.gitDiff(dir, file.path, panel.changes?.base || ''), 'Diff copied')() },
+      ] },
+      { separator: true },
+      { label: seen ? 'Mark as not viewed' : 'Mark as viewed', run: () => setViewed(dir, file, !seen) },
+      { separator: true },
+      { label: 'Open file', run: async () => { const error = await window.desk.files.open(dir, file.path); if (error) chat.showToast(error); } },
+      { label: 'Open in', submenu: async () => {
+        const apps = await window.desk.openApps();
+        const open = (target) => () => window.desk.openIn(target, full).catch((e) => chat.showToast(e.message));
+        return [...apps.map((key) => ({ label: names[key], run: open(key) })), { separator: true }, { label: windows ? 'File Explorer' : 'Finder', run: open('finder') }];
+      } },
+      { label: windows ? 'Show in File Explorer' : 'Show in Finder', run: () => window.desk.files.reveal(dir, file.path) },
+    ];
+  }
+
+  // A viewed file folds its diff, as in Claude.
+  function setViewed(dir, file, seen) {
+    if (!viewed.has(dir)) viewed.set(dir, new Set());
+    viewed.get(dir)[seen ? 'add' : 'delete'](viewedKey(file));
+    if (seen && selectedChange === file.path) selectedChange = null;
+    renderChanges(false);
   }
 
   const markOpen = (file) => {

@@ -1,6 +1,6 @@
 # Model Loom
 
-**A desktop workspace for AI agents, built as an interface over the unmodified Claude Agent SDK.**
+**A desktop workspace for AI agents, built on the unmodified Claude Agent SDK and Codex app-server.**
 Run the Claude Code agent with Claude or with any local or online model, join several models into one team,
 and get code, images, video and audio in the same chat.
 
@@ -19,12 +19,15 @@ Model Loom is an independent project, not made or endorsed by Anthropic. Its cod
 
 - **Both API types: Claude and OpenAI.** Each AI in Settings → AI is set to the Anthropic (Claude Messages API)
   or the OpenAI-compatible (Chat Completions) API, so both kinds work side by side, in one team as well.
+- **Native Codex through your ChatGPT account.** Sign in, add models, and run standalone or Multi AI chats
+  through the official Codex app-server, without an API key. Streaming, app tools, permissions, stop,
+  follow-up messages, native thread resume and saved history use the same chat interface.
 - **Any model behind Claude Code.** Anthropic models through the Claude Code sign-in (`claude auth login`) or an
   API key; any Anthropic-compatible server (Unsloth Studio, llama.cpp, LM Studio, Strata); OpenAI-compatible
   APIs (OpenAI, OpenRouter, Ollama, vLLM) through a translating relay. Models on your local network work too.
 - **Multi AI teams.** Give each model roles: planning, text, code, review, testing, research, design, docs,
   translation, images, video, speech, transcription, music. The planner leads the chat and hands each step to
-  the member that owns it through a `delegate` tool; every member keeps its own Claude Code session for the
+  the member that owns it through a `delegate` tool; every member keeps its own Claude Code session or Codex thread for the
   whole chat. See [Multi_Readme.md](Multi_Readme.md).
 - **Images, video and audio in the chat.** Generate and edit images (edit, inpaint, outpaint, upscale), make
   video clips, speech and cloned voices, transcripts and subtitles, music and sound effects with the models on
@@ -48,13 +51,14 @@ Model Loom is an independent project, not made or endorsed by Anthropic. Its cod
 
 ```
 Model Loom (Electron)
-  └─ one Claude Agent SDK query() per chat ── hooks, permissions, MCP tools (delegate, images, media, browser)
-       └─ Claude Code CLI, unchanged
-            ├─ Anthropic API ......................................... directly
-            └─ 127.0.0.1 relay in Model Loom ── Anthropic-compatible or OpenAI-compatible server (LAN or online)
+  ├─ Claude Agent SDK query() ── Claude Code CLI, unchanged
+  │    ├─ Anthropic API ......................................... directly
+  │    └─ 127.0.0.1 relay ── Anthropic-compatible or OpenAI-compatible server
+  └─ native Codex app-server ── ChatGPT account
+       └─ Model Loom tools, MCP bridge, permissions, streamed events and UI history
 ```
 
-A Multi AI member runs as another `query()` with its own session; image, video and audio requests go from
+A Multi AI member runs on its selected engine with its own session/thread; image, video and audio requests go from
 Model Loom's MCP tools straight to the model servers.
 
 ## Requirements
@@ -104,7 +108,7 @@ rm -rf "/Applications/Model Loom.app" && cp -R "dist/mac-arm64/Model Loom.app" /
 
 ```sh
 npm start           # run from source
-npm run dist:win    # → dist/Model-Loom-Setup-0.1.8.exe (NSIS installer) and dist/win-unpacked
+npm run dist:win    # → dist/Model-Loom-Setup-0.1.5.exe (NSIS installer) and dist/win-unpacked
 ```
 
 `dist:win` skips electron-builder's native rebuild (`-c.npmRebuild=false`): node-pty ships N-API prebuilds for
@@ -140,6 +144,31 @@ npx electron tests/preview-smoke.cjs /absolute/path/to/app.asar     # packaged p
   Agent SDK prefer API keys (code.claude.com/docs/en/legal-and-compliance).
 - **Tray**: closing the window keeps Model Loom in the tray (the menu bar on macOS) with its chats running; the
   tray menu opens the window or quits. On Windows the window has no menu bar.
+- **Codex / ChatGPT account** (Settings → AI, below Anthropic): **Sign in with ChatGPT** opens OpenAI's official
+  OAuth page in the system browser. The bundled, pinned `@openai/codex` CLI owns the localhost callback, token
+  refresh and credential storage; Model Loom receives only signed-in state, email and plan. **Cancel sign-in**
+  stops a pending login. Once signed in, **Add models…** loads the visible model catalog from Codex (with
+  pagination); tick models and press **Add** to save them in the AI list. Already saved Codex models are
+  hidden from the picker; saving a selection is atomic and cannot create duplicates. Deleting a Codex AI makes
+  its model available to add again. Names and IDs come from
+  Codex rather than a hard-coded catalog; actual inference access still depends on the account and plan.
+  These AIs retain the distinct `codex` engine when edited and never use the Anthropic relay or account.
+  **Sign out** removes this installation's cached login and its Codex AIs, pruning affected teams; Anthropic
+  AIs are independent. Codex models run through native app-server threads in standalone chats and Multi AI teams.
+  App tool calls (including image/media tools) use the same permissions and role checks as other AIs. Native
+  file/shell tools are restricted; controlled Model Loom Read/Write/Edit/Bash tools perform project actions.
+  Local chat display history is in `<userData>/codex-chats`, with native conversation state in `<userData>/codex`.
+  Rename, archive, delete and turn-boundary forks are supported. Switching between Codex and Claude engines
+  requires a new chat; switching Codex models can resume the same thread. Codex handles its own compaction;
+  the Claude-specific **Compress for AI** action does not apply to native Codex threads.
+  The separate Codex home is `<Model Loom userData>/codex` (`~/Library/Application Support/Model Loom/codex`
+  on macOS). It does not reuse `~/.codex` or its credentials. `cli_auth_credentials_store="keyring"` is required:
+  macOS Keychain / Windows Credential Manager protect tokens at rest. There is no `auto`/plaintext fallback;
+  unavailable secure storage causes an error. Effective storage/login configuration is checked before use.
+  Passwords, OAuth URLs and tokens never cross the renderer bridge or enter Model Loom's settings file.
+  Local Codex state/logs are ordinary files, so this protection applies to credentials, not the entire folder.
+  See [Codex authentication](https://learn.chatgpt.com/docs/auth). To verify native storage with a random,
+  invalid test credential (written, reloaded in a fresh process and removed), run `node scripts/verify-codex-keyring.mjs`.
 - **Compress for AI** (right-click a chat): a new chat for an AI with a smaller context window (a local model
   that cannot take a 1M-token chat). Thinking, images and long tool output are cut first; then that AI summarizes
   the rest part by part, and the newest turns stay word for word, so the new chat starts at about 40% of that AI's
@@ -171,11 +200,6 @@ npx electron tests/preview-smoke.cjs /absolute/path/to/app.asar     # packaged p
   Only names and descriptions load initially. **Prefer** adds a reminder to consider a skill; its full
   instructions still load through `Skill` only when relevant. Runtime plugin copies omit the old injecting
   skill-router hooks while retaining file checks.
-- **Settings → Skills**: Model Loom's own skills, then Claude Code's (`~/.claude/skills`, and the open folder's
-  `.claude/skills`), each with On, Prefer, Edit and Trash. Off moves a skill to the sibling `skills-disabled`
-  folder, which Claude Code does not read either. **Create new skills in Claude Code** makes New skill write to
-  `~/.claude/skills`, so Claude Code has it too.
-- Claude Code's background-task notifications show as a status line per task, the details folded.
 - **Settings → Plugins**: with standard Claude Code plugins and skills off, select individual external skills
   and agents for new Model Loom chats; global plugins are then disabled in the session overlay. Selected items and their resources are
   copied into an app-managed runtime plugin; Claude Code's settings and original plugins stay intact.
@@ -245,6 +269,9 @@ the normal `~/.claude`; the sidebar history reads the same folder.
 - `src/main.js`: window, IPC, session history (`listSessions`, `getSessionMessages`)
 - `src/sessions.js`: one SDK `query()` per session, fed by a message queue (mid-task messages),
   permission requests through `canUseTool`
+- `src/codex-query.js`, `src/codex-tools.js`, `src/codex-history.js`: native Codex turns, public MCP transport,
+  controlled project tools, streaming/stop/steer, and the UI transcript store; `src/codex-account.js` owns the
+  app-server connection and secure managed ChatGPT login.
 - `src/workspace.js`: git branches, worktrees, attachments
 - `src/browser.js`: side-panel browser and its MCP tools
 - `src/terminal.js`: node-pty terminals
