@@ -2,6 +2,17 @@
 (() => {
   (window.I18N_LOCALES ||= {}).tr = {
     strings: {
+      "Open in VS Code": "VS Code ile aç",
+      "Open in Cursor": "Cursor ile aç",
+      "Open with": "Birlikte aç",
+      "Save as…": "Farklı kaydet…",
+      "Copy file contents": "Dosya içeriğini kopyala",
+      "File contents copied": "Dosya içeriği kopyalandı",
+      "Reveal in Finder": "Finder’da göster",
+      "Reveal in File Explorer": "Dosya Gezgini’nde göster",
+      "File is too large to copy as text.": "Dosya, metin olarak kopyalanamayacak kadar büyük.",
+      "This file is not a text file.": "Bu dosya bir metin dosyası değil.",
+      "Choose a file to save a copy.": "Bir kopyasını kaydetmek için bir dosya seçin.",
       'Attach as context': 'Bağlam olarak ekle',
       'Copy relative path': 'Göreli yolu kopyala',
       'Copy full path': 'Tam yolu kopyala',

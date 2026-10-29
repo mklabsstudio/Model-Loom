@@ -3,6 +3,17 @@
   const chats = (n) => (Number(n) <= 1 ? 'chat' : 'chats');
   (window.I18N_LOCALES ||= {}).fr = {
     strings: {
+      "Open in VS Code": "Ouvrir dans VS Code",
+      "Open in Cursor": "Ouvrir dans Cursor",
+      "Open with": "Ouvrir avec",
+      "Save as…": "Enregistrer sous…",
+      "Copy file contents": "Copier le contenu du fichier",
+      "File contents copied": "Contenu du fichier copié",
+      "Reveal in Finder": "Afficher dans le Finder",
+      "Reveal in File Explorer": "Afficher dans l’Explorateur de fichiers",
+      "File is too large to copy as text.": "Le fichier est trop volumineux pour être copié sous forme de texte.",
+      "This file is not a text file.": "Ce fichier n’est pas un fichier texte.",
+      "Choose a file to save a copy.": "Sélectionnez un fichier pour en enregistrer une copie.",
       'Attach as context': 'Joindre comme contexte',
       'Copy relative path': 'Copier le chemin relatif',
       'Copy full path': 'Copier le chemin complet',

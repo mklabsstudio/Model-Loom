@@ -4,6 +4,17 @@
   const requestWord = (n) => (n % 10 === 1 && n % 100 !== 11 ? 'запит' : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? 'запити' : 'запитів');
   (window.I18N_LOCALES ||= {}).uk = {
     strings: {
+      "Open in VS Code": "Відкрити у VS Code",
+      "Open in Cursor": "Відкрити у Cursor",
+      "Open with": "Відкрити за допомогою",
+      "Save as…": "Зберегти як…",
+      "Copy file contents": "Копіювати вміст файлу",
+      "File contents copied": "Вміст файлу скопійовано",
+      "Reveal in Finder": "Показати у Finder",
+      "Reveal in File Explorer": "Показати у Провіднику",
+      "File is too large to copy as text.": "Файл завеликий для копіювання як тексту.",
+      "This file is not a text file.": "Цей файл не є текстовим.",
+      "Choose a file to save a copy.": "Оберіть файл, щоб зберегти копію.",
       'Attach as context': 'Додати як контекст',
       'Copy relative path': 'Копіювати відносний шлях',
       'Copy full path': 'Копіювати повний шлях',

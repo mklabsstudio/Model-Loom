@@ -19,7 +19,7 @@ export const builtinSchemas = {
   Glob: { ...object({ pattern: string, path: string }), required: ['pattern'] },
   Grep: { ...object({ pattern: string, path: string, glob: string }), required: ['pattern'] },
   Skill: { ...object({ skill: string }), required: ['skill'] },
-  AskUserQuestion: { type: 'object', properties: { questions: { type: 'array', items: { type: 'object', properties: { question: string, header: string, multiSelect: { type: 'boolean' }, options: { type: 'array', items: { type: 'object', properties: { label: string, description: string } } } }, required: ['question', 'options'] } } }, required: ['questions'] },
+  AskUserQuestion: { type: 'object', properties: { questions: { type: 'array', items: { type: 'object', properties: { question: string, header: string, multiSelect: { type: 'boolean' }, options: { type: 'array', items: { type: 'object', properties: { label: string, description: string, preview: { type: 'string', description: 'Optional image, video or audio preview shown in a gallery above the question card. Use Markdown with project-relative paths, e.g. ![Variant 1](assets/img/variant-1.png). Put media here, not in description; do not repeat these previews in the final answer.' } } } } }, required: ['question', 'options'] } } }, required: ['questions'] },
 };
 // Every skill a Codex chat may load with Skill, as Claude Code would list them: the runtime plugins' skills
 // (Model Loom's own and the selected external ones, "<plugin>:<name>") and the sources Claude Code loads itself

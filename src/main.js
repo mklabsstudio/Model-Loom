@@ -1307,6 +1307,16 @@ ipcMain.handle('files:media', (_event, { root, relative }) => {
 });
 ipcMain.handle('files:open', (_event, { root, relative }) => shell.openPath(resolveInside(root, relative)));
 ipcMain.handle('files:reveal', (_event, { root, relative }) => shell.showItemInFolder(resolveInside(root, relative)));
+ipcMain.handle('files:save-copy', async (_event, { root, relative }) => {
+  try {
+    const source = resolveInside(root, relative);
+    if (!fs.statSync(source).isFile()) return { error: 'Choose a file to save a copy.' };
+    const result = await dialog.showSaveDialog({ defaultPath: path.basename(source) });
+    if (result.canceled || !result.filePath) return { canceled: true };
+    if (path.resolve(result.filePath) !== path.resolve(source)) await fs.promises.copyFile(source, result.filePath);
+    return { path: result.filePath };
+  } catch (error) { return { error: error.message }; }
+});
 
 ipcMain.handle('browser:bounds', (_event, rect) => browser.setBounds(rect));
 ipcMain.handle('browser:navigate', (_event, { url }) => browser.navigate(url));

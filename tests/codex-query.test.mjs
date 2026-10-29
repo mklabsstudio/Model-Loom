@@ -314,6 +314,53 @@ test('Codex chats get the CLAUDE.md files Claude Code would load, user first, th
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('Codex advertises question previews and preserves them through the question hook', async t => {
+  const questions = [{ question: 'Pick an image', options: [
+    { label: 'Autumn', description: 'Autumn meadow', preview: '![Autumn](assets/img/autumn.png)' },
+    { label: 'Winter', description: 'Snowy forest', preview: '![Winter](assets/img/winter.png)' },
+  ] }];
+  let received;
+  const f = fixture(t, async runtime => {
+    const schema = runtime.threadParams.dynamicTools.find(tool => tool.name === 'AskUserQuestion');
+    const option = schema.inputSchema.properties.questions.items.properties.options.items;
+    assert.equal(option.properties.preview?.type, 'string');
+    assert.match(option.properties.preview.description, /above/i);
+    await runtime.call('AskUserQuestion', { questions });
+  }, {
+    tools: ['AskUserQuestion'], hooks: { PreToolUse: [{ hooks: [async input => {
+      received = input.tool_input.questions;
+      return { hookSpecificOutput: { permissionDecision: 'allow', updatedInput: { ...input.tool_input, answers: { 'Pick an image': 'Winter' } } } };
+    }] }] },
+  });
+  const events = await f.events();
+  assert.deepEqual(received, questions);
+  const call = events.flatMap(event => event.message?.content || []).find(block => block.type === 'tool_use' && block.name === 'AskUserQuestion');
+  assert.deepEqual(call.input.questions, questions);
+});
+
+test('Codex waits for Other and returns the full user instruction before completing', async t => {
+  const question = 'Якого зайця обираєш?';
+  const answer = 'Зроби тільки реалістичні варіанти рудого зайця в лісі взимку';
+  let release, result;
+  const f = fixture(t, async runtime => {
+    assert.match(runtime.threadParams.developerInstructions, /keep waiting and read the completed result before sending a final answer/);
+    const pending = runtime.call('AskUserQuestion', { questions: [{ question, options: [{ label: 'A' }, { label: 'B' }] }] });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(runtime.responses.length, 0, 'Question must wait for the user');
+    release();
+    result = await pending;
+  }, { tools: ['AskUserQuestion'], hooks: { PreToolUse: [{ matcher: 'AskUserQuestion', hooks: [async input => {
+    await new Promise(resolve => { release = resolve; });
+    return { hookSpecificOutput: { permissionDecision: 'allow', updatedInput: { ...input.tool_input, answers: { [question]: answer } } } };
+  }] }] } });
+  const events = await f.events();
+  assert.equal(result.success, true);
+  assert.ok(JSON.stringify(result).includes(answer));
+  const toolResult = events.flatMap(event => event.message?.content || []).find(block => block.type === 'tool_result');
+  assert.deepEqual(JSON.parse(toolResult.content[0].text), { [question]: answer });
+  assert.equal(events.at(-1).subtype, 'success');
+});
+
 test('Codex lists every skill Model Loom sees in its Skill tool and loads any of them by name', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-skill-catalog-'));
   const write = (dir, name, extra = '') => { fs.mkdirSync(path.join(dir, name), { recursive: true }); fs.writeFileSync(path.join(dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: about ${name}\n${extra}---\nbody of ${name}`); return path.join(dir, name, 'SKILL.md'); };

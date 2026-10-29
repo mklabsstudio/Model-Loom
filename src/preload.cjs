@@ -133,6 +133,7 @@ contextBridge.exposeInMainWorld('desk', {
     search: (root, query) => ipcRenderer.invoke('files:search', { root, query }),
     open: (root, relative) => ipcRenderer.invoke('files:open', { root, relative }),
     reveal: (root, relative) => ipcRenderer.invoke('files:reveal', { root, relative }),
+    saveCopy: (root, relative) => ipcRenderer.invoke('files:save-copy', { root, relative }),
   },
   browser: {
     setBounds: (rect) => ipcRenderer.invoke('browser:bounds', rect),

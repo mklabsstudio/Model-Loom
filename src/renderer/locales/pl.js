@@ -6,6 +6,17 @@
   const words = (n) => (Number(n) === 1 ? 'słowo' : few(Number(n)) ? 'słowa' : 'słów');
   (window.I18N_LOCALES ||= {}).pl = {
     strings: {
+      "Open in VS Code": "Otwórz w VS Code",
+      "Open in Cursor": "Otwórz w Cursor",
+      "Open with": "Otwórz za pomocą",
+      "Save as…": "Zapisz jako…",
+      "Copy file contents": "Kopiuj zawartość pliku",
+      "File contents copied": "Skopiowano zawartość pliku",
+      "Reveal in Finder": "Pokaż w Finderze",
+      "Reveal in File Explorer": "Pokaż w Eksploratorze plików",
+      "File is too large to copy as text.": "Plik jest zbyt duży, aby skopiować go jako tekst.",
+      "This file is not a text file.": "Ten plik nie jest plikiem tekstowym.",
+      "Choose a file to save a copy.": "Wybierz plik, aby zapisać kopię.",
       'Attach as context': 'Dołącz jako kontekst',
       'Copy relative path': 'Kopiuj ścieżkę względną',
       'Copy full path': 'Kopiuj pełną ścieżkę',

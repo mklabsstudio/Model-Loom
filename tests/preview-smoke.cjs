@@ -24,7 +24,7 @@ app.whenReady().then(async () => {
       "const addAttachments = items => { calls.push(['attach', items]); $('input').focus(); };",
       "const SHOW_IN_FILES = 'Show in File Explorer'; const MEDIA_FILE = /\\.(mp4|mp3)$/i;",
       "const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';",
-      "const folder = () => 'C:/Demo Project'; const panel = { imageFiles: ['assets/first.png', 'assets/logo.png', 'assets/last.png'] };",
+      "const folder = () => 'C:/Demo Project'; const filesRoot = folder; const panel = { imageFiles: ['assets/first.png', 'assets/logo.png', 'assets/last.png'] };",
       "window.desk = { files: { open: async (...args) => calls.push(['open', ...args]), reveal: async (...args) => calls.push(['reveal', ...args]), preview: async () => ({ kind:'image', mediaType:'image/png', data:png }), media: async (root,name) => ({kind:name.endsWith('.mp3')?'audio':'video', url:'data:audio/wav;base64,'}) }, clipboard: { writeImage: async src => calls.push(['copy',src]) }, saveImage: async (...args) => { calls.push(['save',...args]); return {ok:true,path:'copy.png'}; } };",
       menuCode, viewerCode, panelCode,
     ].join('\n');

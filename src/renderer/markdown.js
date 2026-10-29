@@ -22,11 +22,19 @@
       codes.push(m.slice(1, -1));
       return `\u0000${codes.length - 1}\u0000`;
     });
+    const fragments = [];
+    const keep = html => { fragments.push(html); return `\u0001${fragments.length - 1}\u0001`; };
     return hidden
-      .replace(/!\[([^\]]*)\]\(([^\s)]+)\)/g, image)
+      .replace(/!\[([^\]]*)\]\(([^\s)]+)\)/g, (...args) => keep(image(...args)))
+      .replace(/(?<!!)\[([^\]]+)\]\((&lt;[^\n]*?&gt;|[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)/g, (match, label, target) => {
+        const path = target.startsWith('&lt;') ? target.slice(4, -4) : target;
+        if (/^https?:\/\//i.test(path)) return keep(`<a href="${path}" target="_blank" rel="noreferrer">${label}</a>`);
+        if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(path) && !/^[a-z]:[\\/]/i.test(path)) return match;
+        return keep(`<a class="md-file-link" href="#" data-path="${path}">${label}</a>`);
+      })
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
+      .replace(/\u0001(\d+)\u0001/g, (_, i) => fragments[+i])
       .replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
   }
 

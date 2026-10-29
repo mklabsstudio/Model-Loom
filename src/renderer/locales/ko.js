@@ -2,6 +2,17 @@
 (() => {
   (window.I18N_LOCALES ||= {}).ko = {
     strings: {
+      "Open in VS Code": "VS Code에서 열기",
+      "Open in Cursor": "Cursor에서 열기",
+      "Open with": "연결 프로그램",
+      "Save as…": "다른 이름으로 저장…",
+      "Copy file contents": "파일 내용 복사",
+      "File contents copied": "파일 내용을 복사했습니다",
+      "Reveal in Finder": "Finder에서 보기",
+      "Reveal in File Explorer": "파일 탐색기에서 보기",
+      "File is too large to copy as text.": "파일이 너무 커서 텍스트로 복사할 수 없습니다.",
+      "This file is not a text file.": "이 파일은 텍스트 파일이 아닙니다.",
+      "Choose a file to save a copy.": "복사본을 저장할 파일을 선택하세요.",
       'Attach as context': '컨텍스트로 첨부',
       'Copy relative path': '상대 경로 복사',
       'Copy full path': '전체 경로 복사',

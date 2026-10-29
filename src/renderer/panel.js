@@ -45,7 +45,7 @@
     if (panel.pane === 'overview') renderOverview();
     if (panel.pane === 'terminal') ensureTerminal();
     if (panel.pane === 'changes') renderChanges();
-    if (panel.pane === 'files') renderFiles();
+    if (panel.pane === 'files') panel.filesRender = renderFiles();
   }
 
   for (const tab of document.querySelectorAll('.panel-tab[data-pane]')) {
@@ -436,18 +436,40 @@
   // ---------------------------------------------------------------- files
 
   panel.filesAt = '';
+  const filesRoot = () => panel.filesRoot || folder();
 
   async function renderFiles() {
-    const root = folder();
+    const root = filesRoot();
+    const at = panel.filesAt;
+    const request = panel.filesRequest = (panel.filesRequest || 0) + 1;
     $('files-path').textContent = root ? tildify(panel.filesAt ? `${root}/${panel.filesAt}` : root) : 'No folder';
     $('files-up').disabled = !panel.filesAt;
     if (!root) return $('files-list').replaceChildren();
-    const entries = await window.desk.files.list(root, panel.filesAt);
+    const entries = await window.desk.files.list(root, at);
+    if (request !== panel.filesRequest || root !== filesRoot() || at !== panel.filesAt) return;
     if (entries.error) return $('files-list').replaceChildren(el('li', 'dim', escapeHtml(entries.error)));
     panel.imageFiles = entries.filter(entry => !entry.folder && /\.(png|jpe?g|gif|webp)$/i.test(entry.name)).map(entry => entry.path);
     $('files-list').replaceChildren(...entries.map((entry) => {
       const row = el('li', entry.folder ? 'folder' : '', `<span class="row-icon">${entry.folder ? '▸' : fileIcon(entry.name)}</span><span class="file-name">${escapeHtml(entry.name)}</span>`);
-      row.onclick = () => (entry.folder ? enterFolder(entry.path) : previewFile(entry.path));
+      row.dataset.path = entry.path;
+      row.tabIndex = 0;
+      row.classList.toggle('selected', entry.path === panel.selectedFile);
+      row.setAttribute('aria-selected', String(entry.path === panel.selectedFile));
+      row.onclick = () => {
+        panel.selectedFile = entry.path;
+        for (const item of $('files-list').children) {
+          item.classList.toggle('selected', item === row);
+          item.setAttribute('aria-selected', String(item === row));
+        }
+        return entry.folder ? enterFolder(entry.path) : previewFile(entry.path);
+      };
+      row.onkeydown = event => { if (event.key === 'Enter') row.click(); };
+      row.oncontextmenu = async event => {
+        event.preventDefault();
+        const point = { left: event.clientX, bottom: event.clientY };
+        const location = window.fileLinks.resolve(root, entry.path);
+        if (location) chat.openMenu({ getBoundingClientRect: () => point }, await window.fileLinks.menu(location));
+      };
       row.ondblclick = () => !entry.folder && window.desk.files.open(root, entry.path);
       return row;
     }));
@@ -464,7 +486,7 @@
   $('files-up').onclick = () => enterFolder(panel.filesAt.split('/').slice(0, -1).join('/'));
 
   async function previewFile(relative) {
-    const root = folder();
+    const root = filesRoot();
     const request = panel.previewRequest = (panel.previewRequest || 0) + 1;
     panel.previewImage = panel.imageFiles?.includes(relative) ? relative : '';
     const preview = await window.desk.files.preview(root, relative);
@@ -507,13 +529,26 @@
   });
 
   // From Outputs: absolute path → path inside the session folder.
-  function openInFiles(file) {
-    const root = folder();
-    const relative = file.startsWith(root + '/') ? file.slice(root.length + 1) : file;
-    panel.filesAt = relative.split('/').slice(0, -1).join('/');
+  async function openInFiles(file) {
+    const location = typeof file === 'object' ? file : window.fileLinks.resolve(folder(), file);
+    if (!location) return;
+    panel.fileSession = chat.active()?.id || folder();
+    panel.filesRoot = location.root;
+    panel.selectedFile = location.relative;
+    panel.filesAt = location.relative.split('/').slice(0, -1).join('/');
+    panel.previewRequest = (panel.previewRequest || 0) + 1;
+    $('files-preview').hidden = true;
     setOpen(true, 'files');
-    previewFile(relative);
+    let rendered;
+    do { rendered = panel.filesRender; await rendered; } while (rendered !== panel.filesRender);
+    if (panel.selectedFile !== location.relative || filesRoot() !== location.root) return;
+    const row = [...$('files-list').children].find(item => item.dataset.path === location.relative);
+    row?.scrollIntoView({ block: 'nearest' });
+    row?.focus({ preventScroll: true });
+    if (row && !row.classList.contains('folder')) await previewFile(location.relative);
   }
+  chat.openInFiles = openInFiles;
+  window.fileLinks.bind($('messages'));
 
   // ---------------------------------------------------------------- terminal
 
@@ -697,6 +732,15 @@
   // ---------------------------------------------------------------- chat events
 
   document.addEventListener('desk:session', () => {
+    const key = chat.active()?.id || folder();
+    if (panel.fileSession !== key) {
+      panel.fileSession = key;
+      panel.filesRoot = '';
+      panel.filesAt = '';
+      panel.selectedFile = '';
+      panel.previewRequest = (panel.previewRequest || 0) + 1;
+      $('files-preview').hidden = true;
+    }
     refreshChanges();
     if (panel.open) showPane();
   });

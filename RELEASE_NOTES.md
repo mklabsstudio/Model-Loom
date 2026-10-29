@@ -25,6 +25,10 @@ GPT models through your ChatGPT account, native Codex integration, model switchi
 
 ## Fixed
 
+- GPT question cards support image previews above the options. Answers entered in Other are retained and displayed correctly, including after reopening a chat.
+- Local Markdown file links open the Files panel with the target selected. Their context menu offers installed editors such as VS Code and Cursor, copying paths or text, saving a copy and revealing the file in Finder or File Explorer.
+- File menu actions and related messages are translated into all nine supported interface languages.
+- Windows packaging now checks for the matching Windows Claude and Codex executables before building and again inside the packaged application, preventing incomplete cross-builds.
 - Opening an oversized old chat or choosing a model with a smaller context window could immediately spend tokens on multiple summarization requests. These actions now wait for an explicit send.
 - GPT and Claude histories can be carried across engines without silently truncating long message text or tool inputs.
 - Context preparation failures and cancellation preserve the original chat history.
@@ -39,7 +43,8 @@ Fully quit Model Loom before replacing or updating it.
 
 ## Validation
 
-- Syntax checks passed; 136 tests passed and one Windows-only test was skipped on macOS.
+- Syntax checks passed; 142 tests passed and one Windows-only test was skipped on macOS.
+- Electron checks verified Other submission, JSON answer replay, file-link navigation, selection, context menus, rapid file switching and menu translations across all nine languages.
 - Electron/IPC regression check verified that opening a large saved chat and switching engines make zero model requests; explicit compression still summarizes the old history and preserves the latest turns.
 - Both application archives contain version 0.1.9 and the deferred-context fix. macOS signature verification and ZIP integrity checks passed.
 - Windows x64 installer built with bundled Windows Claude and Codex executables. Windows execution was not tested on this macOS host.

@@ -3,6 +3,17 @@
   const chats = () => 'chat';
   (window.I18N_LOCALES ||= {}).it = {
     strings: {
+      "Open in VS Code": "Apri in VS Code",
+      "Open in Cursor": "Apri in Cursor",
+      "Open with": "Apri con",
+      "Save as…": "Salva con nome…",
+      "Copy file contents": "Copia contenuto del file",
+      "File contents copied": "Contenuto del file copiato",
+      "Reveal in Finder": "Mostra nel Finder",
+      "Reveal in File Explorer": "Mostra in Esplora file",
+      "File is too large to copy as text.": "Il file è troppo grande per essere copiato come testo.",
+      "This file is not a text file.": "Questo file non è un file di testo.",
+      "Choose a file to save a copy.": "Seleziona un file per salvarne una copia.",
       'Attach as context': 'Allega come contesto',
       'Copy relative path': 'Copia percorso relativo',
       'Copy full path': 'Copia percorso completo',

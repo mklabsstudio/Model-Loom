@@ -1105,6 +1105,8 @@ dialog textarea { font: 12.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; r
 .file-list .plus, .file-list .minus { font: 12px ui-monospace, "SF Mono", Menlo, monospace; }
 #files-list { max-height: none; flex: 1; }
 #files-list .file-name { direction: ltr; }
+#files-list li.selected { background: var(--accent-soft, var(--hover)); outline: 1px solid var(--accent); outline-offset: -1px; }
+a.md-file-link { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; overflow-wrap: anywhere; }
 
 .diff { flex: 1; min-height: 0; overflow: auto; background: var(--code); border-radius: 10px; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace; }
 .diff:empty { display: none; }

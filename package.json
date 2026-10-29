@@ -19,7 +19,7 @@
     "app": "open \"$PWD/node_modules/electron/dist/Electron.app\" --args \"$PWD\"",
     "dist": "node scripts/licenses.mjs && electron-builder --mac --arm64",
     "licenses": "node scripts/licenses.mjs",
-    "dist:win": "node scripts/licenses.mjs && electron-builder --win --x64 -c.npmRebuild=false"
+    "dist:win": "node scripts/check-windows-runtime.mjs && node scripts/licenses.mjs && electron-builder --win --x64 -c.npmRebuild=false && node scripts/check-windows-runtime.mjs dist/win-unpacked"
   },
   "build": {
     "appId": "dev.modelloom.desktop",

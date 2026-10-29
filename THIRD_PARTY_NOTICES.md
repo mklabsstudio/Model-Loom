@@ -26,7 +26,7 @@ Electron 44.9.3 (MIT), which includes Chromium and other open-source software. T
 
 107 packages: MIT 91, ISC 7, Apache-2.0 5, BSD-3-Clause 2, Unlicense 1, BSD-2-Clause 1.
 
-### @anthropic-ai/sdk 1.3.0
+### @anthropic-ai/sdk 1.1.0
 
 License: Apache-2.0 · https://github.com/anthropics/anthropic-sdk-typescript
 
@@ -1149,7 +1149,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### encodeurl 2.0.1
+### encodeurl 2.0.0
 
 License: MIT · pillarjs/encodeurl
 
@@ -1410,7 +1410,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### express-rate-limit 8.7.2
+### express-rate-limit 8.7.1
 
 License: MIT · https://github.com/express-rate-limit/express-rate-limit
 
@@ -1788,7 +1788,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### hono 4.13.14
+### hono 4.13.13
 
 License: MIT · https://hono.dev
 
@@ -1894,7 +1894,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### ip-address 10.7.5
+### ip-address 10.7.4
 
 License: MIT · https://github.com/beaugunderson/ip-address
 
@@ -1994,7 +1994,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### jose 6.2.14
+### jose 6.2.13
 
 License: MIT · https://github.com/panva/jose
 
@@ -2667,7 +2667,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### qs 6.17.1
+### qs 6.16.1
 
 License: BSD-3-Clause · https://github.com/ljharb/qs
 

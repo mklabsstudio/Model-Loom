@@ -2137,6 +2137,21 @@
     return { labels: found, typed: typed.join(', ') };
   }
 
+  // GPT returns a JSON answer map; Claude returns quoted question=answer pairs in prose.
+  function questionAnswers(resultText) {
+    const text = String(resultText);
+    try {
+      const answers = JSON.parse(text);
+      if (answers && typeof answers === 'object' && !Array.isArray(answers)) {
+        return Object.entries(answers).filter(([, answer]) => typeof answer === 'string');
+      }
+    } catch { /* Claude's text result is parsed below. */ }
+    return [...text.matchAll(/"((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"/g)].map(([, question, answer]) => {
+      const decode = value => { try { return JSON.parse(`"${value}"`); } catch { return value; } };
+      return [decode(question), decode(answer)];
+    });
+  }
+
   // The tool's result: what was answered (also for a chat loaded from history).
   function finishQuestion(card, resultText, failed) {
     // Claude Code refused the call before asking (e.g. a question with one option): the user was never asked,
@@ -2153,9 +2168,9 @@
     card.picked = [];
     for (const button of card.querySelectorAll('button, input')) button.disabled = true;
     for (const gallery of card.galleries) gallery.classList.add('done');
-    const pairs = [...String(resultText).matchAll(/"((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"/g)];
+    const pairs = questionAnswers(resultText);
     card.questions.forEach((q, i) => {
-      let chosen = pairs.find(([, question]) => question === q.question)?.[2];
+      let chosen = pairs.find(([question]) => question === q.question)?.[1];
       if (chosen === undefined) return;
       const mark = chosen.lastIndexOf(COMMENT_MARK);
       if (mark >= 0) chosen = chosen.slice(0, mark);
