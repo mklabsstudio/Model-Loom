@@ -12,7 +12,10 @@ and get code, images, video and audio in the same chat.
 > Anthropic's are reached through small loopback relays in Model Loom's own process, which forward HTTP requests
 > (or translate them, for OpenAI-style APIs); the SDK and the CLI binary stay exactly as published.
 
-Model Loom is an independent project, not made or endorsed by Anthropic. Its code is under the MIT License
+> **Codex CLI is not modified either.** The pinned official `@openai/codex` package runs through its native
+> app-server; Model Loom provides configuration, UI and a tool bridge without patching the executable.
+
+Model Loom is an independent project, not made or endorsed by Anthropic or OpenAI. Its code is under the MIT License
 ([LICENSE](LICENSE)); the software it uses keeps its own licenses ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ## What it does
@@ -35,6 +38,7 @@ Model Loom is an independent project, not made or endorsed by Anthropic. Its cod
 - **A workspace around the agent.** Chats per project folder; another git branch runs in its own worktree;
   a side panel with a terminal, the uncommitted diff, a browser the agent can drive, and the files it wrote.
   Messages sent while the agent works reach it at its next step. Chats keep running in the tray.
+- **No background model warm-up.** Opening saved chats and changing their selected model do not prepare or compress history. Context preparation starts on Send or explicit `/compact`.
 - **Context and limits you can see.** The context window is read from the model server; a card shows what
   fills it and where the chat will compact. Per-AI token budgets and requests per minute or day.
   **Compress for AI** moves a long chat to a model with a smaller window
@@ -108,7 +112,7 @@ rm -rf "/Applications/Model Loom.app" && cp -R "dist/mac-arm64/Model Loom.app" /
 
 ```sh
 npm start           # run from source
-npm run dist:win    # → dist/Model-Loom-Setup-0.1.5.exe (NSIS installer) and dist/win-unpacked
+npm run dist:win    # → dist/Model-Loom-Setup-0.1.9.exe (NSIS installer) and dist/win-unpacked
 ```
 
 `dist:win` skips electron-builder's native rebuild (`-c.npmRebuild=false`): node-pty ships N-API prebuilds for
@@ -158,9 +162,9 @@ npx electron tests/preview-smoke.cjs /absolute/path/to/app.asar     # packaged p
   App tool calls (including image/media tools) use the same permissions and role checks as other AIs. Native
   file/shell tools are restricted; controlled Model Loom Read/Write/Edit/Bash tools perform project actions.
   Local chat display history is in `<userData>/codex-chats`, with native conversation state in `<userData>/codex`.
-  Rename, archive, delete and turn-boundary forks are supported. Switching between Codex and Claude engines
-  requires a new chat; switching Codex models can resume the same thread. Codex handles its own compaction;
-  the Claude-specific **Compress for AI** action does not apply to native Codex threads.
+  Rename, archive, delete and turn-boundary forks are supported. Switching between Codex and Claude engines keeps the chat interface and transfers the active history
+  on the next send. Oversized history is compressed with the shared **Compress for AI** algorithm;
+  native Codex overflow safeguards remain available during long turns.
   The separate Codex home is `<Model Loom userData>/codex` (`~/Library/Application Support/Model Loom/codex`
   on macOS). It does not reuse `~/.codex` or its credentials. `cli_auth_credentials_store="keyring"` is required:
   macOS Keychain / Windows Credential Manager protect tokens at rest. There is no `auto`/plaintext fallback;
