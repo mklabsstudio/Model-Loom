@@ -33,6 +33,8 @@ import { PanelBrowser } from './browser.js';
 import { ComputerUseHost, COMPUTER_TOOLS } from './computer-use.js';
 import { ComputerUseCursor } from './computer-cursor.js';
 import { requestComputerPermission } from './computer-permissions.js';
+import { ComputerUseNotice } from './computer-notice.js';
+import { computerTexts } from './computer-texts.js';
 import { configuredMcpServers, listPlugins, outsideBrowserTools, pluginMcpServers, skillMeta } from './plugins.js';
 import { roleTools, ToolAccess } from './tool-profile.js';
 import { disabledExternalPlugins, externalName, runtimePlugins } from './runtime-plugin.js';
@@ -64,6 +66,10 @@ function getComputer() {
   const grantsFile = path.join(app.getPath('userData'), 'computer-grants.json');
   return computer ||= new ComputerUseHost({
     cursor: new ComputerUseCursor(),
+    notice: new ComputerUseNotice({ text: () => {
+      const text = computerTexts(settings?.language);
+      return { message: text.notice, stop: `${text.stop}: ${computerStopLabel}`, language: text.language };
+    } }),
     saved: {
       load: () => fs.existsSync(grantsFile) ? JSON.parse(fs.readFileSync(grantsFile, 'utf8')) : {},
       save: data => fs.writeFileSync(grantsFile, JSON.stringify(data), { mode: 0o600 }),
@@ -2413,7 +2419,7 @@ function trayMenu() {
   const [open, quit] = TRAY_LABELS[settings?.language] || TRAY_LABELS.en;
   return Menu.buildFromTemplate([
     { label: open, click: showWindow },
-    ...(['darwin', 'win32'].includes(process.platform) ? [{ label: settings?.language === 'uk' ? `Зупинити Computer Use (${computerStopLabel})` : `Stop Computer Use (${computerStopLabel})`, click: stopComputerUse }] : []),
+    ...(['darwin', 'win32'].includes(process.platform) ? [{ label: `${computerTexts(settings?.language).tray} (${computerStopLabel})`, click: stopComputerUse }] : []),
     { type: 'separator' },
     { label: quit, click: () => { quitting = true; app.quit(); } },
   ]);

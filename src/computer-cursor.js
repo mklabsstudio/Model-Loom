@@ -71,7 +71,9 @@ export class ComputerUseCursor {
     return !this.closed && !window.isDestroyed();
   }
   hide() { if (this.window && !this.window.isDestroyed()) this.window.hide(); }
-  suspend() { this.hide(); return this.current; }
+  // The overlay is click-through, skipped by the helpers' hit tests and excluded from captures (content
+  // protection; a capture is of one window anyway), so it stays on screen while a window is observed.
+  suspend() { return this.current; }
   resume(marker, { session, targetId, observation }) {
     if (!marker || this.current !== marker || this.closed) return;
     // Restore only the same app/window, using its newly observed position. Stop or
@@ -110,14 +112,15 @@ export class ComputerUseCursor {
     return this.platform === 'win32' ? this.toDip(nativePoint) : nativePoint;
   }
   async begin(session, { targetId, action, args, observation, element }, externalSignal) {
-    if (this.closed || externalSignal?.aborted) return null;
-    this.cancel();
+    if (this.closed || externalSignal?.aborted) { this.cancel(); return null; }
     const point = cursorPoint({ action, args, observation, element, previous: this.points.get(session)?.get(targetId) });
-    if (!point) return null;
+    if (!point) { this.cancel(); return null; }
+    // The previous action's cursor hands over without hiding: it glides on from where it is.
+    if (this.current) { const previous = this.current; this.current = null; previous.controller.abort(); }
     const marker = { session, targetId, action, point, controller: new AbortController() };
     const signal = externalSignal ? AbortSignal.any([externalSignal, marker.controller.signal]) : marker.controller.signal;
     marker.screenPoint = this.screenPoint(point);
-    if (![marker.screenPoint?.x, marker.screenPoint?.y].every(finite)) return null;
+    if (![marker.screenPoint?.x, marker.screenPoint?.y].every(finite)) { this.hide(); return null; }
     this.current = marker;
     const onAbort = () => this.cancel(marker);
     signal.addEventListener('abort', onAbort, { once: true });
@@ -133,9 +136,8 @@ export class ComputerUseCursor {
         const t = 1 - Math.pow(1 - i / steps, 3);
         this.place({ x: from.x + (marker.screenPoint.x - from.x) * t, y: from.y + (marker.screenPoint.y - from.y) * t });
       }
-      // Remove the overlay before native focus/hit-testing/input and capture. This
-      // avoids both overlay hit-test interference and cursor pixels in observations.
-      this.hide();
+      // The cursor stays at the point while the native input runs: it is click-through, the helpers'
+      // hit tests skip it and it is excluded from captures, so hiding it would only make it flicker.
       return marker;
     } catch (error) { this.cancel(marker); throw error; }
     finally { signal.removeEventListener('abort', onAbort); if (signal.aborted) this.cancel(marker); }

@@ -1,6 +1,7 @@
 import { BrowserWindow } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { computerTexts } from './computer-texts.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WIDTH = 280; // about the width of a native macOS alert
@@ -43,14 +44,12 @@ export function showPermissionWindow(parent, prompt) {
 // Only the permission window chooses a grant's scope; tool arguments cannot request it.
 export async function requestComputerPermission({ parent, target, signal, language, stopLabel, show = showPermissionWindow }) {
   if (signal.aborted) return 'deny';
-  const uk = language === 'uk';
+  const text = computerTexts(language);
   const result = await show(parent, {
-    title: 'Computer Use', signal, language: uk ? 'uk' : 'en',
-    message: uk ? `Дозволити керування «${target.name}»?` : `Allow control of “${target.name}”?`,
-    detail: `${target.bundleId}\n${target.path}\n\n` + (uk
-      ? `Агент зможе переглядати вікна, натискати кнопки й вводити текст. «Дозволити один раз» — лише для поточної задачі. «Дозволити в цьому чаті» — запам’ятати дозвіл для цього застосунку в цьому чаті, також після перезапуску (поки доступ не відкликано або чат не видалено). Керування використовує активне вікно. Зупинка: ${stopLabel} або Stop у чаті.`
-      : `The agent can view windows, click controls and type text. Allow Once applies only to this task. Allow in this chat remembers this app for this chat, also after a restart, until access is released or the chat is deleted. Controls use the foreground. Stop with ${stopLabel} or Stop in the chat.`),
-    buttons: uk ? ['Відхилити', 'Дозволити один раз', 'Дозволити в цьому чаті'] : ['Deny', 'Allow Once', 'Allow in this chat'],
+    title: 'Computer Use', signal, language: text.language,
+    message: text.allow(target.name),
+    detail: `${target.bundleId}\n${target.path}\n\n${text.detail(stopLabel)}`,
+    buttons: text.buttons,
     defaultId: 0, cancelId: 0,
   });
   if (signal.aborted) return 'deny';

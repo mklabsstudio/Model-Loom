@@ -53,8 +53,8 @@ export function nativeRunner(binary) {
 // "Allow in this chat" is kept per saved chat (its stable id from chatKey) in `saved`, so it
 // survives closing the chat tab and restarting the app; release or deleting the chat forgets it.
 export class ComputerUseHost {
-  constructor({ binary, run = nativeRunner(binary), approve, platform = process.platform, ownPid = process.pid, ownPath = process.execPath, cursor = null, saved = null }) {
-    Object.assign(this, { run, approve, platform, ownPid, ownPath, cursor, saved });
+  constructor({ binary, run = nativeRunner(binary), approve, platform = process.platform, ownPid = process.pid, ownPath = process.execPath, cursor = null, notice = null, saved = null }) {
+    Object.assign(this, { run, approve, platform, ownPid, ownPath, cursor, notice, saved });
     this.queue = Promise.resolve();
     this.sessions = new Set();
     this.chatGrants = new Map();
@@ -95,7 +95,12 @@ export class ComputerUseHost {
     if (this.savedKeys.delete(chatKey)) this.persist();
   }
   forgetChats() { this.closeChats(); this.chatGrants.clear(); this.savedKeys.clear(); this.persist(); }
-  close() { this.closeChats(); this.cursor?.close(); }
+  close() { this.closeChats(); this.cursor?.close(); this.notice?.close(); }
+  // The on-screen notice is up while any chat's task is using an approved app.
+  noticeChanged() {
+    try { if ([...this.sessions].some(session => session.active)) this.notice?.show(); else this.notice?.hide(); }
+    catch { /* the notice is only a display; Computer Use works without it */ }
+  }
   appKey(app) {
     return this.platform === 'win32' ? path.win32.normalize(app.path).toLowerCase() : JSON.stringify([app.bundleId, app.path]);
   }
@@ -124,7 +129,10 @@ export class ComputerUseSession {
   // The saved chat's id once it has one (a new chat gets it before its first tool call); the open tab's id until then.
   stableKey() { const key = this.chatKey?.(); return typeof key === 'string' && key ? key : null; }
   grantKey() { return this.stableKey() || this.ownerId; }
+  // Marks this chat's task as controlling the desktop, for the on-screen notice.
+  engage() { if (!this.active) { this.active = true; this.host.noticeChanged(); } }
   endTurn() {
+    if (this.active) { this.active = false; this.host.noticeChanged(); }
     this.host.cursor?.clearSession(this);
     for (const [id, target] of this.targets) if (target.scope === 'once') this.targets.delete(id);
   }
@@ -134,7 +142,7 @@ export class ComputerUseSession {
     for (const target of this.targets.values()) target.observation = null;
     this.controller = new AbortController();
   }
-  close() { this.closed = true; this.abort(); this.targets.clear(); this.host.sessions.delete(this); }
+  close() { this.closed = true; this.abort(); this.targets.clear(); this.host.sessions.delete(this); this.host.noticeChanged(); }
   async call(name, args = {}, externalSignal) {
     if (this.closed) throw new Error('Computer Use session is closed.');
     if (!COMPUTER_TOOLS.includes(name)) throw new Error('Unknown Computer Use tool.');
@@ -165,6 +173,7 @@ export class ComputerUseSession {
         // Remember the user's choice even if launching fails. Closing the chat aborts
         // this call before a late approval is stored; nothing after native execution re-adds it.
         if (scope === 'chat') this.host.grant(this.grantKey(), appKey, !!this.stableKey());
+        this.engage();
         const opened = await run({ action: 'open', bundleId: app.bundleId, path: app.path });
         if (signal.aborted) throw cancelled();
         const existing = [...this.targets].find(([, target]) => target.appKey === appKey && target.pid === opened.pid && target.launched === opened.launched);
@@ -177,6 +186,7 @@ export class ComputerUseSession {
       const target = this.targets.get(args.targetId);
       if (!target) throw new Error('Unknown, expired or released target. Call computer_open and obtain user permission.');
       if (name === 'release') { this.host.revokeApp(this.grantKey(), target.appKey); return { content: [text('Application access revoked for this chat.')] }; }
+      this.engage();
       if (name === 'observe') {
         const marker = this.host.cursor?.suspend?.();
         target.observation = null;
@@ -211,7 +221,8 @@ export class ComputerUseSession {
       catch { this.host.cursor?.clearSession(this); }
       try {
         const result = await run({ ...target, observation: undefined, x, y, button, count, text: value, keys, deltaX, deltaY, action: name,
-          windowId: observation.windowId, frame: observation.frame, imageWidth: observation.imageWidth, imageHeight: observation.imageHeight, element });
+          windowId: observation.windowId, frame: observation.frame, imageWidth: observation.imageWidth, imageHeight: observation.imageHeight, element,
+          overlayPid: this.host.ownPid });
         if (signal.aborted) throw cancelled();
         try { await this.host.cursor?.finish(marker); } catch { this.host.cursor?.clearSession(this); }
         return this.observe(args.targetId, target, result);

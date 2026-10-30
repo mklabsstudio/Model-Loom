@@ -40,3 +40,20 @@ test('unexpected dialog responses never grant access', async () => {
     assert.equal(await requestComputerPermission(options(new AbortController())), 'deny');
   }
 });
+
+test('every app language has its own Computer Use texts', async () => {
+  const { COMPUTER_LANGUAGES, computerTexts } = await import('../src/computer-texts.js');
+  const fs = await import('node:fs');
+  const locales = fs.readdirSync(new URL('../src/renderer/locales/', import.meta.url)).map(file => file.replace(/\.js$/, ''));
+  assert.deepEqual([...COMPUTER_LANGUAGES].sort(), ['en', ...locales].sort());
+  const english = computerTexts('en');
+  for (const language of COMPUTER_LANGUAGES) {
+    const text = computerTexts(language);
+    assert.equal(text.language, language);
+    assert.equal(text.buttons.length, 3);
+    assert.ok(text.allow('Calculator').includes('Calculator'));
+    assert.ok(text.detail('⌘⇧Esc').includes('⌘⇧Esc'));
+    if (language !== 'en') for (const key of ['notice', 'stop', 'tray']) assert.notEqual(text[key], english[key], `${language}.${key}`);
+  }
+  assert.equal(computerTexts('xx').language, 'en');
+});

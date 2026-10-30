@@ -36,6 +36,9 @@ internal static class ComputerUseWindows {
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll", SetLastError=true)] private static extern uint SendInput(uint count, Input[] input, int size);
     [DllImport("user32.dll", SetLastError=true)] private static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
@@ -178,7 +181,25 @@ internal static class ComputerUseWindows {
         double x=Num(data,"x"),y=Num(data,"y"),width=Num(data,"imageWidth"),height=Num(data,"imageHeight");
         if(width<=0||height<=0||x<0||y<0||x>=width||y>=height) throw new Exception("Coordinates are outside the observed window.");
         var point=new Point(window.Frame.Left+(int)Math.Round(x*window.Frame.Width/width),window.Frame.Top+(int)Math.Round(y*window.Frame.Height/height));
-        VerifyFocus(window); if(GetAncestor(WindowFromPoint(point),2)!=window.Handle) throw new Exception("Another window covers this point. No input was sent."); return point;
+        VerifyFocus(window); if(TopWindow(point,data)!=window.Handle) throw new Exception("Another window covers this point. No input was sent."); return point;
+    }
+    // The top-level window under a point, past Model Loom's own click-through overlays (the AI cursor and the
+    // session notice: WS_EX_TRANSPARENT, so input passes them too). Other windows of that process still cover.
+    private static IntPtr TopWindow(Point point,Dictionary<string,object> data) {
+        IntPtr hit=GetAncestor(WindowFromPoint(point),2); object value; int overlay=0;
+        if(data.TryGetValue("overlayPid",out value) && value!=null) overlay=(int)Num(data,"overlayPid");
+        for(int guard=0; overlay>0 && hit!=IntPtr.Zero && guard<1000; guard++) {
+            uint owner; GetWindowThreadProcessId(hit,out owner);
+            if(owner!=(uint)overlay || (GetWindowLongPtr(hit,-20).ToInt64() & 0x20)==0) break;
+            var next=GetWindow(hit,2); hit=IntPtr.Zero;
+            for(; next!=IntPtr.Zero; next=GetWindow(next,2)) {
+                Rect r; int cloaked=0;
+                if(!IsWindowVisible(next) || IsIconic(next) || !GetWindowRect(next,out r) || point.X<r.Left || point.X>=r.Right || point.Y<r.Top || point.Y>=r.Bottom) continue;
+                try { DwmGetWindowAttribute(next,14,out cloaked,4); } catch(DllNotFoundException) {}
+                if(cloaked==0) { hit=next; break; }
+            }
+        }
+        return hit;
     }
     private static Input Mouse(uint flags,uint value,Point point) {
         int left=GetSystemMetrics(76),top=GetSystemMetrics(77),width=GetSystemMetrics(78),height=GetSystemMetrics(79);
@@ -188,6 +209,12 @@ internal static class ComputerUseWindows {
     private static Input Key(ushort key,bool up,ushort scan=0) { return new Input { Type=1,Data=new InputUnion { Keyboard=new KeyboardInput { Key=key,Scan=scan,Flags=(scan!=0?4U:0U)|(up?2U:0U) } } }; }
     private static void Send(Window window,List<Input> input) {
         VerifyFocus(window); if(SendInput((uint)input.Count,input.ToArray(),Marshal.SizeOf(typeof(Input)))!=(uint)input.Count) throw new Exception("Windows refused input (possibly an elevated app). Input may be partial; observe before continuing.");
+    }
+    // SendInput clicks and wheels land where the real pointer is, so the batch moves it there; the same batch moves it
+    // back, so the user's pointer stays put and only the AI cursor overlay shows where the agent acts.
+    private static void SendPointer(Window window,List<Input> input) {
+        Point home; if(GetCursorPos(out home)) input.Add(Mouse(0xc001,0,home));
+        Send(window,input);
     }
     private static void RequireReleasedModifiers() { foreach(int key in new[]{0x10,0x11,0x12,0x5b,0x5c}) if(GetAsyncKeyState(key)<0) throw new Exception("Release the physical modifier keys before Computer Use sends input."); }
     private static ushort KeyCode(string name) {
@@ -214,7 +241,7 @@ internal static class ComputerUseWindows {
                 if((button!="left"&&button!="right")||count<1||count>2) throw new Exception("Invalid click.");
                 var input=new List<Input> { Mouse(0xc001,0,point) };
                 for(int i=0;i<count;i++) { input.Add(Mouse(button=="right"?8U:2U,0,point)); input.Add(Mouse(button=="right"?16U:4U,0,point)); }
-                Send(window,input);
+                SendPointer(window,input);
             } else if(action=="type") {
                 string value=Str(data,"text"); if(value.Length>4000) throw new Exception("Text exceeds 4000 UTF-16 units.");
                 for(int i=0;i<value.Length;) {
@@ -235,7 +262,7 @@ internal static class ComputerUseWindows {
             } else if(action=="scroll") {
                 var point=Position(data,window); int dy=(int)Num(data,"deltaY"),dx=data.ContainsKey("deltaX")&&data["deltaX"]!=null?(int)Num(data,"deltaX"):0;
                 if(Math.Abs(dy)>2000||Math.Abs(dx)>2000) throw new Exception("Scroll delta exceeds 2000.");
-                var input=new List<Input> { Mouse(0xc001,0,point) }; if(dy!=0) input.Add(Mouse(0x800,unchecked((uint)-dy),point)); if(dx!=0) input.Add(Mouse(0x1000,unchecked((uint)dx),point)); Send(window,input);
+                var input=new List<Input> { Mouse(0xc001,0,point) }; if(dy!=0) input.Add(Mouse(0x800,unchecked((uint)-dy),point)); if(dx!=0) input.Add(Mouse(0x1000,unchecked((uint)dx),point)); SendPointer(window,input);
             } else throw new Exception("Unknown input action.");
         }
         Thread.Sleep(200);

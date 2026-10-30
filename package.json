@@ -13,7 +13,7 @@
     "prestart": "node scripts/build-computer-use.mjs",
     "build:computer": "node scripts/build-computer-use.mjs",
     "test:computer": "node --experimental-test-module-mocks --test tests/computer-use.test.mjs tests/computer-permissions.test.mjs",
-    "test:computer:cursor": "node --experimental-test-module-mocks --test tests/computer-cursor.test.mjs",
+    "test:computer:cursor": "node --experimental-test-module-mocks --test tests/computer-cursor.test.mjs tests/computer-notice.test.mjs",
     "test:computer:skill": "node --experimental-test-module-mocks --test tests/builtin-computer-use.test.mjs",
     "test:computer:mac:focus": "node tests/computer-use-macos-focus-smoke.mjs",
     "test:computer:mac": "node tests/computer-use-macos-smoke.mjs",

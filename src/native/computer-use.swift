@@ -205,6 +205,22 @@ func accessibleWindow(_ app: NSRunningApplication, _ window: SCWindow) throws ->
         try fail("Focus changed. No further input was sent; observe the window again.")
     }
 }
+// The front-most ordinary on-screen window at a global point, past the overlay app's windows that are hidden
+// from capture (content-protected, click-through). Other windows of that app still count as covering.
+func topWindow(at position: CGPoint, skipping overlayPid: pid_t) -> CGWindowID? {
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+    for info in list {
+        guard let bounds = info[kCGWindowBounds as String] as? [String: Any],
+              let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary), rect.contains(position) else { continue }
+        // Only ordinary app windows: the Dock, menu bar and other system layers span the screen transparently.
+        if (info[kCGWindowLayer as String] as? Int ?? 0) != 0 || (info[kCGWindowAlpha as String] as? Double ?? 1) == 0 { continue }
+        let owner = (info[kCGWindowOwnerPID as String] as? Int).map { pid_t($0) }
+        let sharing = info[kCGWindowSharingState as String] as? Int ?? 1
+        if owner == overlayPid && sharing == 0 { continue }
+        return (info[kCGWindowNumber as String] as? Int).map { CGWindowID($0) }
+    }
+    return nil
+}
 @MainActor func point(_ data: [String: Any], app: NSRunningApplication, window: SCWindow, ax: AXUIElement) throws -> CGPoint {
     let x = try number(data, "x"), y = try number(data, "y")
     let width = try number(data, "imageWidth"), height = try number(data, "imageHeight")
@@ -216,6 +232,12 @@ func accessibleWindow(_ app: NSRunningApplication, _ window: SCWindow) throws ->
           let hit else { try fail("Cannot verify the control at these coordinates. Observe the window again.") }
     var pid: pid_t = 0
     AXUIElementGetPid(hit, &pid)
+    // Model Loom's own click-through overlays (the AI cursor, the session notice) sit above every app:
+    // look past them to the window that is really under the point.
+    if let overlay = data["overlayPid"] as? Int, overlay > 0, pid == pid_t(overlay) {
+        guard topWindow(at: position, skipping: pid) == window.windowID else { try fail("Another window covers this point. No input was sent.") }
+        return position
+    }
     guard pid == app.processIdentifier else { try fail("Another application covers this point. No input was sent.") }
     let hitWindow = axElement(attr(hit, kAXWindowAttribute)) ?? hit
     guard CFEqual(hitWindow, ax) else { try fail("Another window covers this point. No input was sent.") }

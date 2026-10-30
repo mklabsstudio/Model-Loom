@@ -60,7 +60,7 @@ test('overlay stays visible throughout thinking pauses and clears only when its 
   assert.equal(window.options.webPreferences.nodeIntegration, false);
   assert.equal(window.ignoreMouse, true);
   assert.equal(window.focusable, false);
-  assert.equal(window.visible, false, 'must be hidden before returning control to native input');
+  assert.equal(window.visible, true, 'stays at the point while the native input runs');
   assert.deepEqual(window.windowOpen(), { action: 'deny' });
   assert.equal(window.states.at(-1).phase, 'pending');
   assert.deepEqual(window.bounds, { x: -432, y: 368, width: 104, height: 104 });
@@ -86,12 +86,12 @@ test('Windows physical coordinates are converted once to Electron DIP', async t 
   assert.equal(windows[0].spaces, undefined);
 });
 
-for (const platform of ['darwin', 'win32']) test(`${platform}: observing hides the overlay for capture, then restores it at the window's current position`, async t => {
+for (const platform of ['darwin', 'win32']) test(`${platform}: observing keeps the overlay on screen, then moves it to the window's current position`, async t => {
   const { cursor, windows, session } = fixture(t, { platform, toDip: point => ({ x: point.x / 2, y: point.y / 2 }) });
   const marker = await cursor.begin(session, detail());
   await cursor.finish(marker);
   assert.equal(cursor.suspend(), marker);
-  assert.equal(windows[0].visible, false);
+  assert.equal(windows[0].visible, true, 'capture must not make the cursor flicker');
   assert.equal(cursor.current, marker, 'capture must not end the cursor task');
   cursor.resume(marker, { session, targetId: 'target', observation: { ...observation, frame: { ...observation.frame, x: 100, y: 200 } } });
   assert.equal(windows[0].visible, true);
@@ -156,4 +156,21 @@ test('a subsequent action without a pointer location also hides an earlier compl
   assert.equal(windows[0].visible, true);
   assert.equal(await cursor.begin({}, { targetId: 'other', action: 'key', observation }), null);
   assert.equal(windows[0].visible, false);
+});
+
+test('consecutive actions hand the cursor over without hiding it', async t => {
+  const { cursor, windows, session } = fixture(t);
+  const first = await cursor.begin(session, detail());
+  await cursor.finish(first);
+  let hidden = 0;
+  const hide = windows[0].hide.bind(windows[0]);
+  windows[0].hide = () => { hidden++; hide(); };
+  const second = await cursor.begin(session, detail(300));
+  assert.ok(second);
+  assert.equal(hidden, 0, 'the next action must not hide the cursor first');
+  assert.equal(windows[0].visible, true);
+  assert.equal(first.controller.signal.aborted, true, 'the earlier action is finished with');
+  await cursor.finish(second);
+  assert.equal(hidden, 0);
+  assert.equal(cursor.current, second);
 });

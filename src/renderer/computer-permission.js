@@ -1,7 +1,7 @@
 // Fills the permission prompt from the query string; all text goes in as textContent.
 const prompt = JSON.parse(new URLSearchParams(location.search).get('prompt') || '{}');
 const buttons = Array.isArray(prompt.buttons) ? prompt.buttons : [];
-document.documentElement.lang = prompt.language === 'uk' ? 'uk' : 'en';
+document.documentElement.lang = prompt.language || 'en';
 document.title = prompt.title || '';
 document.getElementById('message').textContent = prompt.message || '';
 document.getElementById('detail').textContent = prompt.detail || '';

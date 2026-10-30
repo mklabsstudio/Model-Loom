@@ -40,7 +40,8 @@ app.whenReady().then(async () => {
       fs.writeFileSync(path.join(output, 'cursor-pending.png'), (await cursor.window.webContents.capturePage()).toPNG());
     }
     const marker = await moving;
-    assert.equal(cursor.window.isVisible(), false, 'Overlay must hide before native hit-testing and capture.');
+    assert.equal(cursor.window.isVisible(), true, 'The cursor must stay at the point while the native input runs.');
+    assert.equal(target.isFocused(), true, 'The cursor took focus before the native input.');
     assert.ok(Math.abs(marker.screenPoint.x - (frame.x + 220)) <= 2 && Math.abs(marker.screenPoint.y - (frame.y + 180)) <= 2, 'Cursor was not positioned at the target in display-independent coordinates.');
     phase = 'completion'; await cursor.finish(marker); await pause(70);
     assert.equal(target.isFocused(), true, 'Completion indicator stole focus.');
@@ -50,7 +51,7 @@ app.whenReady().then(async () => {
     assert.equal(target.isFocused(), true, JSON.stringify({ phase, focusEvents }));
     phase = 'observation';
     const suspended = cursor.suspend();
-    assert.equal(cursor.window.isVisible(), false, 'Overlay must hide during observation.');
+    assert.equal(cursor.window.isVisible(), true, 'Observation must not make the cursor flicker.');
     cursor.resume(suspended, { session, targetId: 'test', observation: detail.observation });
     assert.equal(cursor.window.isVisible(), true, 'Observation did not restore the stationary cursor.');
     phase = 'task-complete'; cursor.clearSession(session);
@@ -60,7 +61,7 @@ app.whenReady().then(async () => {
     await pause(50); cursor.clearSession(session); await stopped;
     assert.equal(cursor.window.isVisible(), false, 'Stop did not remove the cursor.');
     assert.equal(target.isFocused(), true, JSON.stringify({ phase, focusEvents, overlayFocused: cursor.window.isFocused(), focused: BrowserWindow.getFocusedWindow()?.id }));
-    console.log(JSON.stringify({ ok: true, transparentCursor: true, targetRetainsFocus: true, hiddenBeforeInput: true, clickFeedback: true, staysWhileThinking: true, restoresAfterCapture: true, taskCompletionHides: true, stopHides: true }));
+    console.log(JSON.stringify({ ok: true, transparentCursor: true, targetRetainsFocus: true, visibleDuringInput: true, clickFeedback: true, staysWhileThinking: true, visibleDuringCapture: true, taskCompletionHides: true, stopHides: true }));
     cursor.close(); target.destroy(); app.quit();
   } catch (error) { console.error(error.stack); cursor?.close(); app.exit(1); }
 });

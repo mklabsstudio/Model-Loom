@@ -364,12 +364,18 @@ to Calculator. The helper runs an AppKit event loop so focus notifications are s
 Computer Use shows a translucent AI cursor on macOS and Windows. It moves to the
 next click, scroll point or accessible control and briefly pulses after a successful
 action. Keyboard activity follows the last confirmed pointer location in that window.
-The overlay is click-through and non-focusable; it hides before native hit-testing,
-input and screenshots, then returns to its last confirmed point while the AI thinks.
-It stays visible between actions until the task finishes, fails, or is stopped; Stop,
-release and chat closure hide it immediately. Observing the same window restores it
-after capture, with its position updated if the window moved.
+The overlay is click-through, non-focusable and hidden from screen captures, so it stays
+on screen during input and observations: the helpers' hit tests look past Model Loom's own
+click-through windows. It glides from action to action without disappearing until the task
+finishes, fails, or is stopped; Stop, release and chat closure hide it immediately. After an
+observation it moves with the window if the window moved.
 Windows physical coordinates are converted to display-independent Electron coordinates.
-The indicator does not move the real system pointer or change the foreground control mode.
+The real system pointer stays where the user left it: on macOS input goes to the app's
+process; on Windows each click or scroll moves the pointer and returns it in the same input batch.
+
+While a task uses an approved app, a glowing frame outlines every display and a notice at
+the top of the main one reads **AI is controlling your computer** in the app language, with the stop shortcut
+(**⌘⇧Esc** on macOS, **Ctrl+Alt+Esc** on Windows). It is click-through and hidden from
+captures, and it goes when the task finishes, is stopped or the chat closes.
 Run `npm run test:computer:cursor` for geometry/lifecycle tests; run
 `electron tests/computer-cursor-ui.cjs` for the real-window focus and visibility check.

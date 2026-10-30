@@ -11,7 +11,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const helper = process.argv[2] || path.join(root, 'build', 'computer-use', 'win32-x64', 'computer-use.exe');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-desktop-smoke-'));
 const app = path.join(scratch, 'LoomComputerUseFixture.exe');
-let child;
+const overlayApp = path.join(scratch, 'LoomComputerUseOverlay.exe');
+let child, overlay;
 function call(input, error) {
   const result = spawnSync(helper, [], { input: JSON.stringify(input), encoding: 'utf8', windowsHide: true, timeout: 30_000 });
   assert.equal(result.error, undefined, result.error?.message);
@@ -21,12 +22,16 @@ function call(input, error) {
   return output;
 }
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+// The user's real pointer, which clicks and scrolls must leave where it was.
+const pointer = () => execFileSync('powershell', ['-NoProfile', '-Command', 'Add-Type -AssemblyName System.Windows.Forms; $p=[System.Windows.Forms.Cursor]::Position; "$($p.X),$($p.Y)"'], { encoding: 'utf8', windowsHide: true }).trim();
 try {
   const status = call({ action: 'status' });
   assert.equal(status.supported, true);
   assert.equal(status.interactiveDesktop, true, 'Unlock the Windows desktop for this integration test.');
   execFileSync(path.join(process.env.WINDIR, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
     ['/nologo', '/target:winexe', '/platform:x64', `/out:${app}`, '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll', path.join(root, 'tests', 'native', 'computer-use-fixture.cs')], { stdio: 'inherit' });
+  execFileSync(path.join(process.env.WINDIR, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    ['/nologo', '/target:winexe', '/platform:x64', `/out:${overlayApp}`, '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll', path.join(root, 'tests', 'native', 'computer-use-overlay.cs')], { stdio: 'inherit' });
   child = spawn(app, [], { stdio: 'ignore', windowsHide: false });
   let listed;
   for (let i = 0; i < 30 && !listed; i++) { await pause(250); listed = call({ action: 'apps' }).apps.find(item => item.pid === child.pid); }
@@ -49,23 +54,37 @@ try {
   assert.equal(element('TestInput').value.replace(/\r?\n$/, ''), 'Replaced by Computer Use');
   act('press', { element: element('Apply') });
   assert.ok(state.elements.some(e => e.title === 'Applied 1'));
+  const home = pointer();
   click('Apply');
   assert.ok(state.elements.some(e => e.title === 'Applied 2'));
+  assert.equal(pointer(), home, 'A click moved the real pointer.');
   act('press', { element: element('TestToggle') });
   assert.ok(state.elements.some(e => e.title === 'Toggle on'));
+  // Model Loom's session notice covers the whole screen while the agent works: input must pass through it, and
+  // the helper's hit test must look past it (it names the process whose click-through windows to skip).
+  overlay = spawn(overlayApp, [], { stdio: 'ignore', windowsHide: false });
+  await pause(1500);
+  act('observe', { overlayPid: overlay.pid });
+  const actThrough = (action, args) => act(action, { ...args, overlayPid: overlay.pid });
+  const center = name => { const e = element(name); return { x: (e.frame.x + e.frame.width / 2) * state.imageWidth / state.frame.width, y: (e.frame.y + e.frame.height / 2) * state.imageHeight / state.frame.height }; };
+  actThrough('click', { ...center('Apply'), button: 'left', count: 1 });
+  assert.ok(state.elements.some(e => e.title === 'Applied 3'), 'A click did not pass through the session notice.');
+  assert.equal(pointer(), home, 'A click under the notice moved the real pointer.');
   const panel = element('ScrollPanel');
   const point = { x: (panel.frame.x + panel.frame.width - 40) * state.imageWidth / state.frame.width, y: (panel.frame.y + 100) * state.imageHeight / state.frame.height };
-  act('click', { ...point, button: 'left', count: 1 });
-  act('scroll', { ...point, deltaY: 480, deltaX: 0 });
+  actThrough('click', { ...point, button: 'left', count: 1 });
+  actThrough('scroll', { ...point, deltaY: 480, deltaX: 0 });
   assert.ok(state.elements.some(e => e.title === 'Wheel received'), 'Scroll was not delivered to the target.');
+  assert.equal(pointer(), home, 'A click or scroll moved the real pointer.');
   call({ ...target, action: 'click', windowId: state.windowId, frame: { ...state.frame, x: state.frame.x + 10 }, imageWidth: state.imageWidth, imageHeight: state.imageHeight, x: 50, y: 50 }, /moved|resized/);
   call({ ...target, action: 'observe', launched: '0' }, /changed/);
   call({ ...target, action: 'key', windowId: state.windowId, frame: state.frame, keys: ['ALT', 'TAB'] }, /outside this app grant/);
   const forged = { ...element('Apply'), runtimeId: 'forged' };
   call({ ...target, action: 'press', windowId: state.windowId, frame: state.frame, element: forged }, /element changed/);
   fs.writeFileSync(path.join(root, 'windows-computer-use-smoke.png'), Buffer.from(state.image, 'base64'));
-  console.log(JSON.stringify({ ok: true, screenshot: true, uiAutomation: true, unicodeTyping: true, keyboardChord: true, mouseClick: true, invoke: true, toggle: true, scroll: true, changedWindowBlocked: true, changedProcessBlocked: true, systemKeysBlocked: true, staleElementBlocked: true }));
+  console.log(JSON.stringify({ ok: true, screenshot: true, uiAutomation: true, unicodeTyping: true, keyboardChord: true, mouseClick: true, pointerKept: true, throughNotice: true, invoke: true, toggle: true, scroll: true, changedWindowBlocked: true, changedProcessBlocked: true, systemKeysBlocked: true, staleElementBlocked: true }));
 } finally {
+  if (overlay?.pid) overlay.kill();
   if (child?.pid) { child.kill(); await pause(300); }
   fs.rmSync(scratch, { recursive: true, force: true });
 }

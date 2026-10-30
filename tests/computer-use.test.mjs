@@ -12,7 +12,7 @@ const observation = () => ({ windowId: 22, frame: { x: 300, y: 150, width: 800, 
   elements: [{ id: '0/2', role: 'AXButton', title: 'Save', description: '', actions: ['AXPress'] }] });
 function fixture(t, options = {}) {
   const calls = [], approvals = [];
-  const host = new ComputerUseHost({ platform: options.platform || 'darwin', ownPid: 999, cursor: options.cursor, saved: options.saved,
+  const host = new ComputerUseHost({ platform: options.platform || 'darwin', ownPid: 999, cursor: options.cursor, notice: options.notice, saved: options.saved,
     approve: async (...args) => { approvals.push(args[0]); return options.approve ? options.approve(...args) : 'chat'; },
     run: async (request, signal) => {
       calls.push(request);
@@ -66,6 +66,7 @@ test('actions consume the latest snapshot, enforce image bounds and cannot overr
   assert.equal(click.path, app.path);
   assert.equal(click.windowId, 22);
   assert.deepEqual(click.frame, observation().frame);
+  assert.equal(click.overlayPid, 999, 'the helper looks past only Model Loom\'s own overlays');
   const second = json(result);
   assert.notEqual(first.snapshot, second.snapshot);
   assert.equal(result.content[1].type, 'image');
@@ -481,4 +482,29 @@ test('Allow in this chat is saved for the chat: it survives tab close and restar
   const once = fixture(t, { chatKey: () => 'chat-c', saved, approve: async () => 'once' });
   await opened(once.session);
   assert.deepEqual(stored, {}, 'Allow Once is never saved');
+});
+
+test('the on-screen notice shows while a task uses an approved app and goes when it ends, stops or closes', async t => {
+  const shown = [];
+  const notice = { visible: false, show() { this.visible = true; shown.push('show'); }, hide() { this.visible = false; }, close() { this.visible = false; } };
+  const f = fixture(t, { notice });
+  await f.session.call('status');
+  assert.equal(notice.visible, false, 'checking status does not control anything');
+  await opened(f.session);
+  assert.equal(notice.visible, true);
+  const other = f.host.session();
+  other.engage();
+  f.session.endTurn();
+  assert.equal(notice.visible, true, 'another chat is still controlling the desktop');
+  other.close();
+  assert.equal(notice.visible, false);
+  await opened(f.session);
+  assert.equal(notice.visible, true);
+  f.session.abort();
+  assert.equal(notice.visible, false, 'Stop removes the notice');
+  const denied = fixture(t, { notice, approve: async () => 'deny' });
+  await assert.rejects(denied.session.call('open', { bundleId: app.bundleId }), /declined/);
+  assert.equal(notice.visible, false, 'a declined app does not show the notice');
+  const broken = fixture(t, { notice: { show() { throw new Error('display'); }, hide() {}, close() {} } });
+  assert.ok((await opened(broken.session)).snapshot, 'a notice failure does not stop Computer Use');
 });
