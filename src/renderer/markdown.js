@@ -14,6 +14,19 @@
     return `<img class="md-image" data-src="${src}" alt="${alt}">`;
   };
 
+  // A code span that is a file path (`dist/mac-arm64/Model Loom.app`, `src/main.js:12`, `README.md`) also opens
+  // the file, as models write paths in backticks. A space is allowed only after a slash, so `node scripts/a.mjs`
+  // stays a command; a bare name needs a known file extension, so `session.close` stays code.
+  const FILE_EXT = /\.(?:[cm]?[jt]sx?|json|md|txt|log|css|s[ac]ss|html?|xml|ya?ml|toml|ini|env|lock|csv|py|rb|go|rs|swift|java|kt|c|cc|cpp|h|hpp|mm?|sh|zsh|ps1|bat|plist|png|jpe?g|gif|svg|webp|ico|icns|mp[34]|mov|wav|pdf|zip|dmg|exe|msi|app|asar|blockmap|sha256)$/i;
+  function pathOf(code) {
+    if (!/^(?:~?\/|\.{1,2}[\\/]|[a-z]:[\\/])?[\w@.+~-][\w@.+~ -]*(?:[\\/][\w@.+~ -]*)*(?::\d+(?::\d+)?)?$/i.test(code)) return null;
+    const file = code.replace(/:\d+(?::\d+)?$/, '');
+    const separators = (file.match(/[\\/]/g) || []).length;
+    if (/ /.test(file) && !/^[^ ]*[\\/]/.test(file)) return null;
+    if (!separators) return / /.test(file) || !FILE_EXT.test(file) ? null : code;
+    return FILE_EXT.test(file) || separators > 1 || /^(?:~?\/|\.{1,2}[\\/]|[a-z]:[\\/])|[\\/]$/i.test(file) ? code : null;
+  }
+
   // Code spans are left as they are, so a path or link written as code stays code. They are swapped out for
   // placeholders first so bold/italic written around a code span (like **`branch`**) still wraps it.
   function inline(text) {
@@ -28,6 +41,8 @@
       .replace(/!\[([^\]]*)\]\(([^\s)]+)\)/g, (...args) => keep(image(...args)))
       .replace(/(?<!!)\[([^\]]+)\]\((&lt;[^\n]*?&gt;|[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)/g, (match, label, target) => {
         const path = target.startsWith('&lt;') ? target.slice(4, -4) : target;
+        // Code in the label stays plain code: a path there must not become a link inside this link.
+        label = label.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
         if (/^https?:\/\//i.test(path)) return keep(`<a href="${path}" target="_blank" rel="noreferrer">${label}</a>`);
         if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(path) && !/^[a-z]:[\\/]/i.test(path)) return match;
         return keep(`<a class="md-file-link" href="#" data-path="${path}">${label}</a>`);
@@ -35,7 +50,10 @@
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
       .replace(/\u0001(\d+)\u0001/g, (_, i) => fragments[+i])
-      .replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
+      .replace(/\u0000(\d+)\u0000/g, (_, i) => {
+        const path = pathOf(codes[+i]);
+        return path ? `<a class="md-file-link" href="#" data-path="${path}"><code>${codes[+i]}</code></a>` : `<code>${codes[+i]}</code>`;
+      });
   }
 
   // Tables: a row is "| a | b |" (the outer bars optional when there are inner ones), the rule under the header

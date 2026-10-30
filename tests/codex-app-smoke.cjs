@@ -28,6 +28,11 @@ const loaded = new Promise(resolve => app.once('browser-window-created', (_event
     await import(pathToFileURL(path.join(archive, 'src/main.js')).href);
     const win = await loaded;
     const result = await win.webContents.executeJavaScript(`(async()=>{
+      const skills=await window.desk.skills.list();
+      const computer=skills.find(skill=>skill.id==='computer-use');
+      if(!computer?.enabled || computer.tool!=='agent-desk:computer-use') throw Error('Built-in Computer Use skill missing from packaged app');
+      const loaded=await window.desk.skills.read(computer.id);
+      if(!loaded.text?.startsWith('---\\nname: computer-use\\n')) throw Error('Built-in skill could not be read through IPC');
       const quotas=await window.desk.usage.reported();
       if(quotas.length) throw Error('Signed-out profile received account quotas');
       const reset=await window.desk.usage.codexReset();
@@ -45,7 +50,7 @@ const loaded = new Promise(resolve => app.once('browser-window-created', (_event
     assert.equal(result.provider, 'native');
     assert.match(result.error, /Sign in with ChatGPT/);
     assert.doesNotMatch(result.error, /engine is not connected/);
-    console.log(JSON.stringify({ ok: true, packagedAppStarts: true, nativeSessionCreated: true, ipcRouting: true, signedOutRecovery: true, usageIpc: true, resetIpc: true }));
+    console.log(JSON.stringify({ ok: true, packagedAppStarts: true, builtinComputerSkill: true, nativeSessionCreated: true, ipcRouting: true, signedOutRecovery: true, usageIpc: true, resetIpc: true }));
     app.quit();
   } catch(error) { console.error(error.stack); app.exit(1); }
 })();

@@ -53,6 +53,7 @@ async function defaultBranch(cwd, branches) {
 }
 
 // Changes of the working tree against the base (see diffBase), untracked files included (counted as all-added lines).
+// Only the session folder: --relative keeps a chat in a subfolder of a repository to its own files, with paths from it.
 // base: '' for uncommitted changes, a branch name, or undefined for the default branch.
 export async function gitChanges(cwd, base) {
   const info = await gitInfo(cwd);
@@ -60,7 +61,7 @@ export async function gitChanges(cwd, base) {
   const fallback = await defaultBranch(cwd, info.branches);
   const against = base === undefined ? fallback : base;
   const files = [];
-  const numstat = await git(cwd, 'diff', await diffBase(cwd, against), '--numstat').catch(() => '');
+  const numstat = await git(cwd, 'diff', await diffBase(cwd, against), '--numstat', '--relative').catch(() => '');
   for (const line of numstat.split('\n').filter(Boolean)) {
     const [added, removed, file] = line.split('\t');
     files.push({ path: file, added: Number(added) || 0, removed: Number(removed) || 0, status: 'modified', binary: added === '-' });
@@ -68,11 +69,17 @@ export async function gitChanges(cwd, base) {
   const untracked = (await git(cwd, 'ls-files', '--others', '--exclude-standard').catch(() => '')).split('\n').filter(Boolean);
   for (const file of untracked.slice(0, 500)) {
     let lines = 0;
+    let binary = false;
     try {
       const full = path.join(cwd, file);
-      if (fs.statSync(full).size < 2 * 1024 * 1024) lines = fs.readFileSync(full, 'utf8').split('\n').length;
+      if (fs.statSync(full).size < 2 * 1024 * 1024) {
+        const data = fs.readFileSync(full);
+        // An image or other binary file has no lines, as in git's own numstat ("-").
+        binary = data.includes(0);
+        if (!binary) lines = data.toString('utf8').split('\n').length;
+      }
     } catch { /* unreadable: counted as 0 lines */ }
-    files.push({ path: file, added: lines, removed: 0, status: 'added' });
+    files.push({ path: file, added: lines, removed: 0, status: 'added', binary });
   }
   return {
     isRepo: true,
@@ -88,7 +95,7 @@ export async function gitChanges(cwd, base) {
 
 export async function gitDiff(cwd, file, base = '') {
   const from = await diffBase(cwd, base);
-  const known = await git(cwd, 'ls-files', '--', file).catch(() => '') || await git(cwd, 'cat-file', '-e', `${from}:${file}`).then(() => 'yes', () => '');
+  const known = await git(cwd, 'ls-files', '--', file).catch(() => '') || await git(cwd, 'cat-file', '-e', `${from}:./${file}`).then(() => 'yes', () => '');
   if (known) return git(cwd, 'diff', from, '--', file);
   // An untracked file: diff it against nothing (exit code 1 means "differs", not failure).
   return run('git', ['diff', '--no-index', '--', '/dev/null', file], { cwd, maxBuffer: 8 * 1024 * 1024 })

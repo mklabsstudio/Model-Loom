@@ -5,9 +5,14 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { buildComputerUse } from './build-computer-use.mjs';
 import { describeIdentity, giveOwnUuid, signingIdentity } from './macos-identity.mjs';
 
 export default async function afterPack({ appOutDir, packager, electronPlatformName }) {
+  if (electronPlatformName === 'win32') {
+    buildComputerUse({ outDir: path.join(appOutDir, 'resources', 'computer-use'), platform: 'win32', arch: 'x64' });
+    return;
+  }
   if (electronPlatformName !== 'darwin') return;
   const { productFilename, id } = packager.appInfo;
   const app = path.join(appOutDir, `${productFilename}.app`);
@@ -21,6 +26,8 @@ export default async function afterPack({ appOutDir, packager, electronPlatformN
   // The same UUID on every build of this app ID, so a rebuild keeps its Local Network grant.
   const uuid = crypto.createHash('sha256').update(`${id} local network`).digest('hex').slice(0, 32);
   giveOwnUuid(path.join(app, 'Contents', 'MacOS', productFilename), path.join(app, 'Contents', 'Resources', 'agent-desk-uuid'), uuid);
+
+  buildComputerUse({ outDir: path.join(app, 'Contents', 'Resources', 'computer-use'), arch: 'arm64' });
 
   const identity = signingIdentity();
   execFileSync('codesign', ['--force', '--deep', '--sign', identity, app], { stdio: 'inherit' });

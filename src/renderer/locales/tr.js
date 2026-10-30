@@ -75,7 +75,6 @@
       // chat
       'Thinking…': 'Düşünüyor…',
       'Connecting to the model…': 'Modele bağlanılıyor…',
-      'Resumed': 'Devam edildi',
       'Sent': 'Gönderildi',
       'Sent while working · picked up at the next step': 'Çalışırken gönderildi · bir sonraki adımda dikkate alınacak',
       'Copy': 'Kopyala',
@@ -383,6 +382,9 @@
       "Free model requests today": "Bugünkü ücretsiz istekler",
       "free tier": "ücretsiz katman",
       "Set from the API side": "API tarafından ayarla",
+      "Only in Multi AI": "Yalnızca Multi AI'da",
+      "For image, video or audio models that cannot work on their own: the AI is hidden from the chat's AI menu and works only as a member of a Multi AI.": "Tek başına çalışamayan görsel, video veya ses modelleri için: AI, sohbetin AI menüsünde görünmez ve yalnızca bir Multi AI üyesi olarak çalışır.",
+      "This AI works only in a Multi AI.": "Bu AI yalnızca bir Multi AI içinde çalışır.",
       "Model Loom reads the limits the provider reports for this AI and shows them at the ring by the chat box and in Settings → Usage. Works only with some providers.": "Model Loom, sağlayıcının bu YZ için bildirdiği sınırları okur ve yazma kutusunun yanındaki halkada ve Ayarlar → Kullanım bölümünde gösterir. Yalnızca bazı sağlayıcılarda çalışır.",
       "Check": "Kontrol et",
       "This provider does not report its limits": "Bu sağlayıcı sınırlarını bildirmiyor",

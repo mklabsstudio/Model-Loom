@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, protocol, safeStorage, session as electronSession, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, Menu, nativeImage, protocol, safeStorage, session as electronSession, shell, Tray } from 'electron';
 import { forkSession, getSessionInfo, getSessionMessages, listSessions, query, renameSession, tagSession } from '@anthropic-ai/claude-agent-sdk';
 import { agentBaseUrl, setTemplateDir } from './relay.js';
 import { chatModelProblem, mediaKind, modelListing, openaiBaseUrl } from './openai.js';
@@ -20,7 +20,7 @@ import { codexItems, historyTokens, writeClaudeChat } from './transcript.js';
 import { fitChat } from './context-compression.js';
 import { deferredSession } from './deferred-session.js';
 import {
-  addCodexModels, buildEnv, chatProviderId, knownProvider, limitEnv, limitsPrompt, loadSettings, multiById, parseEnvText, providerById, pruneMultis, saveSettings, upsertMulti, upsertProvider, withProvider,
+  addCodexModels, buildEnv, chatProviderId, firstChatProvider, knownProvider, reorder, limitEnv, limitsPrompt, loadSettings, multiById, parseEnvText, providerById, pruneMultis, saveSettings, upsertMulti, upsertProvider, withProvider,
 } from './settings.js';
 import { CUSTOM_TEMPLATE, MultiTeam, ROLES, ruleFits } from './multi.js';
 import { ImageTool } from './images.js';
@@ -30,6 +30,9 @@ import {
 } from './skills.js';
 import { describeFile, folderForBranch, gitChanges, gitDiff, gitInfo, listFolder, readPreview, resolveInside, searchCode } from './workspace.js';
 import { PanelBrowser } from './browser.js';
+import { ComputerUseHost, COMPUTER_TOOLS } from './computer-use.js';
+import { ComputerUseCursor } from './computer-cursor.js';
+import { requestComputerPermission } from './computer-permissions.js';
 import { configuredMcpServers, listPlugins, outsideBrowserTools, pluginMcpServers, skillMeta } from './plugins.js';
 import { roleTools, ToolAccess } from './tool-profile.js';
 import { disabledExternalPlugins, externalName, runtimePlugins } from './runtime-plugin.js';
@@ -54,6 +57,31 @@ const sessions = new Map();
 let settings;
 let window;
 let browser;
+let computer;
+const computerShortcut = process.platform === 'win32' ? 'Control+Alt+Escape' : 'Command+Shift+Escape';
+const computerStopLabel = process.platform === 'win32' ? 'Ctrl+Alt+Esc' : '⌘⇧Esc';
+function getComputer() {
+  const grantsFile = path.join(app.getPath('userData'), 'computer-grants.json');
+  return computer ||= new ComputerUseHost({
+    cursor: new ComputerUseCursor(),
+    saved: {
+      load: () => fs.existsSync(grantsFile) ? JSON.parse(fs.readFileSync(grantsFile, 'utf8')) : {},
+      save: data => fs.writeFileSync(grantsFile, JSON.stringify(data), { mode: 0o600 }),
+    },
+    binary: app.isPackaged ? path.join(process.resourcesPath, 'computer-use', process.platform === 'win32' ? 'computer-use.exe' : 'computer-use')
+      : path.join(here, '..', 'build', 'computer-use', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'computer-use.exe' : 'computer-use'),
+    approve: async (target, signal) => {
+      if (signal.aborted) return 'deny';
+      showWindow();
+      return requestComputerPermission({ parent: window, target, signal, language: settings?.language, stopLabel: computerStopLabel });
+    },
+  });
+}
+function stopComputerUse() {
+  const owners = new Set([...(computer?.sessions || [])].filter(session => session.targets.size || session.pending).map(session => session.ownerId));
+  computer?.stop();
+  for (const id of owners) sessions.get(id)?.interrupt().catch(() => {});
+}
 let codexAccount;
 let codexRuntime;
 let codexHistory;
@@ -555,7 +583,9 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
     const remote = configuredMcpServers({ cwd: folder, configDir, claudeJson: env.CLAUDE_CONFIG_DIR ? path.join(configDir, '.claude.json') : path.join(app.getPath('home'), '.claude.json') });
     // A lead whose team has a member for the checks hands the browser work to it (multi.js checkerOf).
     const browserGroup = !lead || !team || team.leadBrowser();
-    return new ToolAccess({ servers: lead && teamServer ? { multi: teamServer } : {}, groups: {
+    const desktop = ['darwin', 'win32'].includes(process.platform) && browserGroup ? getComputer().session(id, () => sessions.get(id)?.sdkSessionId) : null;
+    const access = new ToolAccess({ servers: lead && teamServer ? { multi: teamServer } : {}, groups: {
+      ...(desktop ? { computer: () => ({ servers: { computer: desktop.mcpServer() }, names: COMPUTER_TOOLS.map(name => `mcp__computer__computer_${name}`) }) } : {}),
       ...(browserGroup ? { browser: () => ({ servers: { browser: browser.mcpServer() }, names: ['navigate', 'read', 'click', 'type', 'screenshot'].map(name => `mcp__browser__browser_${name}`) }) } : {}),
       ...(lead && images && !nativeImages ? { images: imageGroup(['generate_image']), image_edit: imageGroup(['edit_image']) } : {}),
       ...(lead && media ? {
@@ -565,6 +595,12 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
       ...(Object.keys(pluginServers).length ? { plugins: () => ({ servers: pluginServers, names: Object.keys(pluginServers).map(name => `mcp__${name}__*`) }) } : {}),
       ...(Object.keys(remote).length ? { remote: () => ({ servers: remote, names: Object.keys(remote).map(name => `mcp__${name}__*`) }) } : {}),
     } });
+    if (desktop) {
+      access.endTurn = () => desktop.endTurn();
+      access.abort = () => desktop.abort();
+      access.close = () => desktop.close();
+    }
+    return access;
   }
   const toolAccess = makeAccess();
   // A member's task can take many minutes; the lead waits for its delegate call.
@@ -707,7 +743,7 @@ ipcMain.handle('providers:remove', providerCall(({ id }) => {
   // A default team the removal broke up (fewer than two AIs left) gives way to the first AI too; the last AI may go,
   // and the list is then empty.
   const next = { ...settings, providers, multis: pruneMultis(settings.multis, providers) };
-  return { ...next, activeProvider: knownProvider(next, settings.activeProvider) ? settings.activeProvider : providers[0]?.id || '' };
+  return { ...next, activeProvider: knownProvider(next, settings.activeProvider) ? settings.activeProvider : firstChatProvider(next) };
 }));
 
 // Multi AI (Settings → Multi AI).
@@ -727,9 +763,13 @@ ipcMain.handle('multi:remove', providerCall(({ id }) => ({
   multis: (settings.multis || []).filter((m) => m.id !== id),
   activeProvider: settings.activeProvider === `multi:${id}` ? chatProviderId(settings, settings.activeProvider) : settings.activeProvider,
 })));
+// The order of the AIs and of the Multi AIs, as dragged in Settings; the chat's AI menu lists them so.
+ipcMain.handle('providers:order', providerCall(({ ids }) => ({ ...settings, providers: reorder(settings.providers, ids) })));
+ipcMain.handle('multi:order', providerCall(({ ids }) => ({ ...settings, multis: reorder(settings.multis || [], ids) })));
 // The default for new chats: an AI or a Multi AI.
 ipcMain.handle('providers:select', providerCall(({ id }) => {
   if (!knownProvider(settings, id)) throw new Error('This AI no longer exists.');
+  if (settings.providers.find((p) => p.id === id)?.multiOnly) throw new Error('This AI works only in a Multi AI.');
   return { ...settings, activeProvider: id };
 }));
 
@@ -774,6 +814,42 @@ function saveWindow(ai, usage) {
   knownWindows[windowKey(ai)] = { tokens, source };
   fs.writeFileSync(windowsFile(), JSON.stringify(knownWindows));
 }
+// The last context usage of each chat, by SDK session id, kept across restarts (chat-contexts.json): an opened saved
+// chat shows it before its first new request. Only the figures the context ring and card show are kept.
+const contextsFile = () => path.join(app.getPath('userData'), 'chat-contexts.json');
+let chatContexts = null;
+let contextsWrite = null;
+function loadContexts() {
+  if (!chatContexts) {
+    try { chatContexts = JSON.parse(fs.readFileSync(contextsFile(), 'utf8')); } catch { chatContexts = {}; }
+  }
+  return chatContexts;
+}
+function contextSnapshot(usage) {
+  if (!Number.isFinite(usage?.totalTokens)) return null;
+  const { totalTokens, maxTokens, rawMaxTokens, percentage, autoCompactThreshold, isAutoCompactEnabled, contextSource } = usage;
+  const categories = (usage.categories || []).filter((c) => c.kind === 'used' && c.tokens > 0)
+    .map(({ name, tokens, kind }) => ({ name, tokens, kind }));
+  return { totalTokens, maxTokens, rawMaxTokens, percentage, autoCompactThreshold, isAutoCompactEnabled, contextSource, categories };
+}
+function writeContexts() {
+  clearTimeout(contextsWrite);
+  contextsWrite = null;
+  const entries = Object.entries(chatContexts).slice(-2000);
+  fs.writeFileSync(contextsFile(), JSON.stringify(Object.fromEntries(entries)));
+}
+function saveContext(sdkId, usage) {
+  const snapshot = contextSnapshot(usage);
+  if (!sdkId || !snapshot) return;
+  if (usage.members) snapshot.members = usage.members.map((m) => ({ ...m, usage: contextSnapshot(m.usage) }));
+  const contexts = loadContexts();
+  if (JSON.stringify(contexts[sdkId]) === JSON.stringify(snapshot)) return;
+  delete contexts[sdkId];            // the most recent chats stay last, so the 2000 kept are the newest
+  contexts[sdkId] = snapshot;
+  clearTimeout(contextsWrite);
+  contextsWrite = setTimeout(writeContexts, 1000);
+}
+const savedContext = (sdkId) => (sdkId && loadContexts()[sdkId]) || null;
 // Usage limits (Settings → AI → Limits → Usage limit): the tokens all chats with an AI spent, its Multi AI work
 // included, in the current window. A window starts with the first request after the last one ended and lasts
 // usagePer hours, days or months; at the limit the AI's chats stop until it resets. Kept in ai-usage.json.
@@ -1124,14 +1200,18 @@ ipcMain.handle('session:answer', (_event, { id, requestId, answers }) => session
 ipcMain.handle('session:context', async (_event, { id }) => {
   const session = sessions.get(id);
   if (!session) return null;
+  if (session.deferred) return savedContext(session.sdkSessionId);
   const usage = await session.contextUsage().catch(() => null);
   saveWindow(settings.providers.find((p) => p.id === session.aiId), usage);
-  return session.team ? { ...usage, members: session.team.contextUsage(usage) } : usage;
+  const result = session.team ? { ...usage, members: session.team.contextUsage(usage) } : usage;
+  saveContext(session.sdkSessionId, result);
+  return result;
 });
 ipcMain.handle('context:known', (_event, { provider }) => knownWindow(settings.providers.find((p) => p.id === chatProviderId(settings, provider))));
 ipcMain.handle('session:close', (_event, { id }) => {
   chatOperations.get(id)?.abort();
   sessions.get(id)?.close();
+  computer?.closeChat(id);
   sessions.delete(id);
 });
 
@@ -1487,9 +1567,14 @@ ipcMain.handle('claude:models', async () => {
 // credentials. The SDK marks that call experimental, so when it changes the plan simply shows nothing. Kept for a
 // minute; a rate_limit_event in a chat, or a new sign-in, asks again.
 let planCache = null;
+let planReading = null;            // the read in progress: callers at the same time share it (one claude process)
 const PLAN_WINDOWS = { five_hour: 'Session limit', seven_day: 'Weekly · all models', seven_day_opus: 'Weekly · Opus', seven_day_sonnet: 'Weekly · Sonnet', seven_day_oauth_apps: 'Weekly · apps' };
-async function claudePlanLimits() {
-  if (planCache && Date.now() - planCache.at < 60_000) return planCache.value;
+function claudePlanLimits() {
+  if (planCache && Date.now() - planCache.at < 60_000) return Promise.resolve(planCache.value);
+  planReading ||= readClaudePlan().finally(() => { planReading = null; });
+  return planReading;
+}
+async function readClaudePlan() {
   const abortController = new AbortController();
   let release;
   const hold = new Promise((resolve) => { release = resolve; });
@@ -2079,7 +2164,8 @@ ipcMain.handle('chats:compress-stop', (_event, { sessionId }) => compressions.ge
 ipcMain.handle('chats:unread', (_event, { sessionId, unread }) => setList('unread', sessionId, unread));
 ipcMain.handle('chats:delete', async (_event, { sessionId, store }) => {
   if (isCodexChat(sessionId)) {
-    for (const [id, session] of sessions) if (session.sdkSessionId === sessionId) { session.close(); sessions.delete(id); }
+    for (const [id, session] of sessions) if (session.sdkSessionId === sessionId) { session.close(); computer?.closeChat(id); sessions.delete(id); }
+    getComputer().forgetChat(sessionId);
     const client = getCodexRuntime();
     await client.connect();
     await client.request('thread/delete', { threadId: sessionId.slice(6) });
@@ -2094,8 +2180,10 @@ ipcMain.handle('chats:delete', async (_event, { sessionId, store }) => {
   for (const [id, session] of sessions) {
     if (session.sdkSessionId !== sessionId) continue;
     session.close();
+    computer?.closeChat(id);
     sessions.delete(id);
   }
+  getComputer().forgetChat(sessionId);
   const files = () => (fs.existsSync(projects) ? fs.readdirSync(projects) : []).map((project) => path.join(projects, project, `${sessionId}.jsonl`)).filter((file) => fs.existsSync(file));
   for (const file of files()) {
     await shell.trashItem(file);
@@ -2189,6 +2277,7 @@ ipcMain.handle('storage:clear-cache', async () => {
 // The running ones are closed first.
 ipcMain.handle('storage:delete-chats', async () => {
   for (const session of sessions.values()) session.close();
+  getComputer().forgetChats();
   sessions.clear();
   const chats = agentDeskChats();
   if (!chats.length) return { ...storageInfo(), deleted: 0 };
@@ -2324,6 +2413,7 @@ function trayMenu() {
   const [open, quit] = TRAY_LABELS[settings?.language] || TRAY_LABELS.en;
   return Menu.buildFromTemplate([
     { label: open, click: showWindow },
+    ...(['darwin', 'win32'].includes(process.platform) ? [{ label: settings?.language === 'uk' ? `Зупинити Computer Use (${computerStopLabel})` : `Stop Computer Use (${computerStopLabel})`, click: stopComputerUse }] : []),
     { type: 'separator' },
     { label: quit, click: () => { quitting = true; app.quit(); } },
   ]);
@@ -2336,7 +2426,7 @@ function createTray() {
   tray.setContextMenu(trayMenu());
   if (process.platform !== 'darwin') tray.on('click', showWindow);
 }
-app.on('before-quit', () => { quitting = true; codexAccount?.close(); codexRuntime?.close(); });
+app.on('before-quit', () => { quitting = true; computer?.close(); globalShortcut.unregisterAll(); if (contextsWrite) writeContexts();codexAccount?.close(); codexRuntime?.close(); });
 
 // One copy at a time: starting it again brings the open window forward.
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -2374,11 +2464,13 @@ app.whenReady().then(() => {
   protocol.handle('desk-media', serveMedia);
   createWindow();
   createTray();
+  if (['darwin', 'win32'].includes(process.platform) && !globalShortcut.register(computerShortcut, stopComputerUse)) console.warn('Computer Use: emergency shortcut unavailable; use Stop in the chat or tray menu.');
   app.on('activate', showWindow);
 });
 
 app.on('window-all-closed', () => {
   for (const session of sessions.values()) session.close();
+  computer?.closeChats();
   sessions.clear();
   closeAllTerminals();
   if (process.platform !== 'darwin') app.quit();

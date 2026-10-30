@@ -83,6 +83,9 @@ export function providerById(settings, id) {
   return settings.providers.find((p) => p.id === id) || settings.providers.find((p) => p.id === chatProviderId(settings, settings.activeProvider)) || settings.providers[0] || null;
 }
 
+// The AI a chat can run with when the default is gone: one not limited to Multi AI, else the first.
+export const firstChatProvider = (settings) => (settings.providers.find((p) => !p.multiOnly) || settings.providers[0])?.id || '';
+
 // Whether a default (or a chat's AI) still exists: an AI, or a Multi AI.
 export const knownProvider = (settings, id) => settings.providers.some((p) => p.id === id) || !!multiById(settings, id);
 
@@ -108,7 +111,7 @@ export function loadSettings() {
   const legacy = { baseUrl: stored.baseUrl || '', apiKey: decrypt(stored.apiKeyEncrypted), model: stored.model || '' };
   const migrate = !settings.providers.length && (legacy.baseUrl || legacy.apiKey || legacy.model);
   if (migrate) settings.providers = [{ id: crypto.randomUUID(), name: defaultName(legacy), ...legacy }];
-  if (!knownProvider(settings, settings.activeProvider)) settings.activeProvider = settings.providers[0]?.id || '';
+  if (!knownProvider(settings, settings.activeProvider)) settings.activeProvider = firstChatProvider(settings);
   // Written once in the new form, so the AI's id stays the same from start to start.
   if (migrate) {
     try {
@@ -198,7 +201,7 @@ export function limitsPrompt(limits) {
   return lines.join('\n');
 }
 
-export function upsertProvider(settings, { id, name, baseUrl, apiKey, model, instructions, format, limits }) {
+export function upsertProvider(settings, { id, name, baseUrl, apiKey, model, instructions, format, limits, multiOnly }) {
   const entry = {
     id: id || crypto.randomUUID(),
     name: (name || '').trim(),
@@ -209,8 +212,11 @@ export function upsertProvider(settings, { id, name, baseUrl, apiKey, model, ins
     // Server API, or 'codex' for the independent ChatGPT-account engine.
     format: ['openai', 'codex'].includes(format) ? format : 'anthropic',
     limits: cleanLimits(limits),
+    // An image, video or audio model: it works only as a Multi AI member, not as a chat's own AI.
+    multiOnly: !!multiOnly,
   };
   if (!entry.limits) delete entry.limits;
+  if (!entry.multiOnly) delete entry.multiOnly;
   // An endpoint pasted as the address (https://openrouter.ai/api/v1/audio/speech) is kept as the API under it.
   entry.baseUrl = entry.baseUrl.replace(/\/+$/, '').replace(/\/(audio\/(speech|transcriptions|translations)|videos|images\/(generations|edits)|chat\/completions|completions|embeddings|responses|models|messages)$/, '');
   if (!entry.name) throw new Error('Give the AI a name.');
@@ -233,8 +239,18 @@ export function upsertProvider(settings, { id, name, baseUrl, apiKey, model, ins
   }
   const exists = settings.providers.some((p) => p.id === entry.id);
   const providers = exists ? settings.providers.map((p) => (p.id === entry.id ? entry : p)) : [...settings.providers, entry];
-  // The first AI added to an empty list becomes the default.
-  return { settings: { ...settings, providers, activeProvider: settings.activeProvider || entry.id }, id: entry.id };
+  // The first AI added to an empty list becomes the default; a Multi AI only one cannot be the default.
+  let activeProvider = settings.activeProvider || (entry.multiOnly ? '' : entry.id);
+  if (entry.multiOnly && activeProvider === entry.id) activeProvider = firstChatProvider({ ...settings, providers });
+  return { settings: { ...settings, providers, activeProvider }, id: entry.id };
+}
+
+// A list (AIs or Multi AIs) in the order the user dragged it to in Settings: the given ids first, anything the
+// order does not name (added meanwhile) after them as it was.
+export function reorder(items, ids) {
+  const rank = new Map((Array.isArray(ids) ? ids : []).map((id, index) => [id, index]));
+  const known = (item) => rank.has(item.id);
+  return [...items.filter(known).sort((a, b) => rank.get(a.id) - rank.get(b.id)), ...items.filter((item) => !known(item))];
 }
 
 // Add a whole picker selection in one settings write; model identity includes its engine.
@@ -279,6 +295,7 @@ export function upsertMulti(settings, { id, name, members }) {
   if (empty) throw new Error(`Give ${settings.providers.find((p) => p.id === empty.provider).name} a role or custom rules.`);
   if (entry.members.filter((m) => m.roles.includes('planning')).length > 1) throw new Error('Only one AI can have Planning: it leads the chat.');
   if (entry.members.filter((m) => m.roles.includes('code-planning')).length > 1) throw new Error('Only one AI can have Code planning.');
+  if (entry.members.filter((m) => m.roles.includes('model3d-planning')).length > 1) throw new Error('Only one AI can have 3D model planning.');
   const multis = settings.multis || [];
   const exists = multis.some((m) => m.id === entry.id);
   return { settings: { ...settings, multis: exists ? multis.map((m) => (m.id === entry.id ? entry : m)) : [...multis, entry] }, id: entry.id };

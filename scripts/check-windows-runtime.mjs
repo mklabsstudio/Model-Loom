@@ -1,5 +1,6 @@
 // A cross-build must contain the Windows optional packages, not only the host's binaries.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,3 +28,12 @@ for (const target of targets) {
   console.log(target.name + ' ' + native.version + ': Windows executable verified');
 }
 console.log((archive ? 'Packaged' : 'Source') + ' Windows runtimes verified for Model Loom ' + expectedVersion);
+
+if (packaged) {
+  const helper = path.join(packaged, 'resources', 'computer-use', 'computer-use.exe');
+  assert.equal(fs.readFileSync(helper).subarray(0, 2).toString(), 'MZ', 'Windows Computer Use helper is missing or not a Windows executable');
+  const expected = crypto.createHash('sha256').update(read('src/native/computer-use-windows.cs'))
+    .update(read('src/native/computer-use-windows.manifest')).update('win32-x64-v1').digest('hex');
+  assert.equal(fs.readFileSync(`${helper}.sha256`, 'utf8'), expected, 'Windows Computer Use helper is stale');
+  console.log('Packaged Windows Computer Use helper verified against bundled source');
+}

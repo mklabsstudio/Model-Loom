@@ -84,6 +84,8 @@ export class CodexQuery {
     if (this.closed) return;
     const message = { ...event, session_id: this.publicId, nativeTurnId: this.turn?.id || null, uuid: event.uuid || crypto.randomUUID() };
     if (persist && this.publicId) this.history?.append(this.publicId, this.options.cwd, message, this.options.env?.MODEL_LOOM_MEMBER === '1');
+    // Each answer and tool call the model made is a step, as the reloaded chat counts them (one saved response each).
+    if (persist && event.type === 'assistant' && this.turn) this.turn.steps++;
     this.output.push(message);
   }
   async setMcpServers(servers) { await this.setup; return this.bridge.setServers(servers); }
@@ -180,6 +182,7 @@ export class CodexQuery {
   }
   async runTurn(message) {
     const epoch = this.lastEpoch;
+    const start = Date.now();                          // the thread starting is part of the answer's time
     await this.initialize();
     if (this.closed || epoch < this.minEpoch) return;
     this.toolController = new AbortController();
@@ -189,7 +192,7 @@ export class CodexQuery {
     let resolve, reject;
     const done = new Promise((yes, no) => { resolve = yes; reject = no; });
     done.catch(() => {});
-    const turn = { resolve, reject, id: null, texts: [], streamed: new Set(), imageTools: new Set(), start: Date.now(), baseline: this.tokenUsage?.total || {}, steps: 0, historyStart };
+    const turn = { resolve, reject, id: null, texts: [], streamed: new Set(), imageTools: new Set(), start, baseline: this.tokenUsage?.total || {}, steps: 0, historyStart };
     this.turn = turn;
     try {
       const result = await this.client.request('turn/start', { threadId: this.threadId, input: codexInput(content), model: this.options.model, ...(this.effort ? { effort: this.effort } : {}) });
@@ -219,7 +222,6 @@ export class CodexQuery {
       this.push({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: thinking ? { type: 'thinking_delta', thinking: p.delta } : { type: 'text_delta', text: p.delta } } });
     }
     if (method === 'item/completed' && p.item?.type === 'agentMessage') {
-      turn.steps++;
       turn.texts.push(p.item.text || '');
       this.push({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
       this.push({ type: 'assistant', message: { id: p.item.id, role: 'assistant', model: this.options.model, content: [{ type: 'text', text: p.item.text || '' }] } }, true);

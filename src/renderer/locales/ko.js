@@ -75,7 +75,6 @@
       // chat
       'Thinking…': '생각 중…',
       'Connecting to the model…': '모델에 연결하는 중…',
-      'Resumed': '이어서 진행',
       'Sent': '보냄',
       'Sent while working · picked up at the next step': '작업 중에 보냄 · 다음 단계에서 반영됩니다',
       'Copy': '복사',
@@ -383,6 +382,9 @@
       "Free model requests today": "오늘 무료 요청",
       "free tier": "무료 등급",
       "Set from the API side": "API 쪽에서 설정",
+      "Only in Multi AI": "Multi AI에서만",
+      "For image, video or audio models that cannot work on their own: the AI is hidden from the chat's AI menu and works only as a member of a Multi AI.": "혼자 작동할 수 없는 이미지, 동영상, 오디오 모델용: 채팅의 AI 메뉴에 표시되지 않고 Multi AI의 구성원으로만 작동합니다.",
+      "This AI works only in a Multi AI.": "이 AI는 Multi AI에서만 작동합니다.",
       "Model Loom reads the limits the provider reports for this AI and shows them at the ring by the chat box and in Settings → Usage. Works only with some providers.": "Model Loom이 제공자가 이 AI에 대해 알려 주는 한도를 읽어 입력란 옆 링과 설정 → 사용량에 보여 줍니다. 일부 제공자에서만 작동합니다.",
       "Check": "확인",
       "This provider does not report its limits": "이 제공자는 한도를 알려 주지 않습니다",

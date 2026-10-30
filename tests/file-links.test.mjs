@@ -60,3 +60,15 @@ test('file context menu uses installed editors and routes all file actions to th
   const noEditors = await fileLinks.menu({ root: '/project', relative: 'file', full: '/project/file' });
   assert.ok(!noEditors.some(item => item.label === 'Open with' || item.label?.startsWith('Open in ')));
 });
+test('paths written as code open the file; commands, identifiers and versions stay code', () => {
+  const tick = String.fromCharCode(96);
+  const code = text => renderMarkdown(tick + text + tick);
+  for (const [text, path] of [
+    ['dist/mac-arm64/Model Loom.app', 'dist/mac-arm64/Model Loom.app'], ['src/main.js:12', 'src/main.js:12'], ['README.md', 'README.md'],
+    ['/Users/me/dist/Model-Loom-Setup-0.1.9.exe', '/Users/me/dist/Model-Loom-Setup-0.1.9.exe'], ['./build/', './build/'], ['C:\\Project\\a.js', 'C:\\Project\\a.js'],
+    ['src/renderer/', 'src/renderer/'], ['~/Library/Logs', '~/Library/Logs'],
+  ]) assert.match(code(text), new RegExp('<a class="md-file-link" href="#" data-path="' + path.replace(/[.\\]/g, '\\$&') + '"><code>'), text);
+  for (const text of ['npm run dist', 'node scripts/a.mjs', 'session.close', 'chatGrants.size', '0.1.9', 'and/or', 'a | b', 'https://example.org/a.js', 'x = src/a.js', 'session.close()'])
+    assert.doesNotMatch(code(text), /<a /, text);
+  assert.equal((renderMarkdown('[' + tick + 'src/a.js' + tick + '](src/a.js)').match(/<a /g) || []).length, 1, 'no link inside a link');
+});

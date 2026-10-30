@@ -144,6 +144,16 @@ test('full access executes tools but still enforces role hooks', async t => {
   assert.equal(fs.existsSync(path.join(f.cwd, 'code.js')), false);
 });
 
+test('a turn counts its tool calls as steps, as the reloaded chat does', async t => {
+  const f = fixture(t, async client => {
+    await client.call('Write', { file_path: 'a.txt', content: 'one' });
+    await client.call('Write', { file_path: 'b.txt', content: 'two' });
+  }, { tools: ['Write'], permissionMode: 'bypassPermissions' });
+  const result = (await f.events()).at(-1);
+  assert.equal(result.type, 'result');
+  assert.equal(result.num_turns, 3, 'two tool calls and the answer');
+});
+
 test('MCP tools execute through public transport and the router cannot bypass role capabilities', async t => {
   let called = 0, answer, denied;
   const server = createSdkMcpServer({ name: 'demo', tools: [tool('hello', 'Say hello', { text: z.string() }, async ({ text }) => { called++; return { content: [{ type: 'text', text }] }; })] });

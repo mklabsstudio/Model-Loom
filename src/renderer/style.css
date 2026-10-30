@@ -348,7 +348,7 @@ body.sidebar-peek .sidebar-shell { box-shadow: 0 10px 30px rgb(0 0 0 / 0.3); }
 
 .msg { margin: 0 0 20px; }
 .msg.user { display: flex; flex-direction: column; align-items: flex-end; }
-.msg.user .bubble { background: var(--surface-2); border-radius: 16px; padding: 9px 15px; max-width: 82%; }
+.msg.user .bubble { background: var(--surface-2); border-radius: 16px; padding: 9px 15px; max-width: 82%; min-width: 0; overflow-wrap: anywhere; }
 .bubble-text p { margin: 0.15em 0; }
 .bubble-attachments { display: flex; gap: 6px; flex-wrap: wrap; margin: 2px 0 6px; }
 .msg .note { font-size: 11.5px; color: var(--warn); margin-top: 4px; }
@@ -657,6 +657,15 @@ details > summary::-webkit-details-marker { display: none; }
 .task.in_progress .task-text { font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { .task.in_progress .task-mark { animation: none; } }
 .tool.task-tool:not(.failed) { display: none; }
+.step-folded { display: none; }
+.steps-toggle { display: flex; align-items: center; gap: 6px; max-width: 100%; margin: 3px 0; padding: 2px 0; border: none; background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; line-height: 20px; cursor: pointer; }
+.steps-toggle:hover { color: var(--text); }
+.steps-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+.steps-toggle::after { content: ''; flex-shrink: 0; margin-left: 2px; border-left: 4px solid currentColor; border-top: 3px solid transparent; border-bottom: 3px solid transparent; opacity: 0.7; }
+.steps-toggle.open::after { transform: rotate(90deg); }
+.steps-count { flex-shrink: 0; }
+.steps-last { min-width: 0; max-width: 52ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); }
+.steps-last:empty { display: none; }
 
 /* AskUserQuestion card */
 .question-card { margin: 8px 0; padding: 14px 16px 12px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); display: flex; flex-direction: column; gap: 14px; }
@@ -1140,6 +1149,13 @@ a.md-file-link { color: var(--accent); text-decoration: underline; text-underlin
 .chat-list { flex: 1; overflow-y: auto; margin-top: 6px; }
 .chat-list .list { overflow: visible; }
 .chat-empty { color: var(--faint); font-size: 12.5px; padding: 12px 10px; }
+/* Placeholder rows while the saved chats load; they pulse together, so the list reads as one loading block. */
+.chat-skeleton { display: flex; flex-direction: column; animation: skeleton-pulse 1.4s ease-in-out infinite; }
+.skeleton-title, .skeleton-row { display: block; width: var(--w); border-radius: 6px; background: color-mix(in srgb, var(--text) 13%, transparent); }
+.skeleton-title { height: 10px; margin: 18px 10px 10px; }
+.skeleton-row { height: 14px; margin: 8px 10px 9px; }
+@keyframes skeleton-pulse { 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .chat-skeleton { animation: none; } }
 .list li .pin { visibility: hidden; padding: 2px 4px; }
 .list li .pin .ico { width: 14px; height: 14px; }
 .list li:hover .pin, .list li .pin.pinned { visibility: visible; }
@@ -1228,6 +1244,12 @@ dialog label.check .hint { flex-basis: 100%; padding-left: 24px; }
 .ai-card.collapsed { padding: 10px 14px; }
 .ai-card.collapsed .ai-fields, .ai-card:not(.collapsed) .ai-summary { display: none; }
 .ai-summary { display: flex; align-items: center; gap: 10px; }
+.ai-drag { display: flex; align-items: center; justify-content: center; align-self: stretch; width: 18px; margin: -6px -6px -6px -10px; flex-shrink: 0; cursor: grab; opacity: 0.6; }
+.ai-drag::before { content: ''; width: 10px; height: 15px; background: radial-gradient(circle, var(--muted) 1.1px, transparent 1.5px) 0 0 / 5px 5px; }
+.ai-drag:hover { opacity: 0.9; }
+.ai-drag:active { cursor: grabbing; }
+.ai-summary-text { user-select: text; cursor: text; }
+.ai-card.dragging { opacity: 0.4; }
 .ai-summary-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .ai-summary-name { font-weight: 600; color: var(--text); }
 .ai-summary-detail { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1340,6 +1362,8 @@ dialog.skill-picker { width: min(520px, 92vw); padding: 18px 18px 12px; }
 #settings-dialog .tab-panel { padding-right: 14px; margin-right: -14px; }
 #settings-dialog .tab-panel > .dialog-actions { margin-top: auto; padding-top: 12px; position: sticky; bottom: 0; background: var(--surface); }
 #settings-dialog .ai-list, #settings-dialog .skills-list { max-height: none; }
+/* The AI tabs scroll as a whole, accounts included: their parts keep full height instead of the list shrinking and scrolling alone. */
+#settings-dialog .ai-panel > * { flex-shrink: 0; }
 .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .tab { white-space: nowrap; flex-shrink: 0; }
 

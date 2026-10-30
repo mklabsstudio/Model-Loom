@@ -113,7 +113,8 @@ test('runtime views keep resources and checks, omit the injecting router and inc
 for (const interrupted of [false, true]) test(`session tool refresh ${interrupted ? 'respects Stop' : 'continues automatically without another image turn'}`, async () => {
   const access = new ToolAccess({ groups: { browser: () => ({ servers: { browser: {} }, names: ['read'] }) } });
   const prompts = [], events = [];
-  let session, imageTurns = 0, complete;
+  let session, imageTurns = 0, endedTurns = 0, complete;
+  access.endTurn = () => { endedTurns++; };
   const done = new Promise(resolve => { complete = resolve; });
   queryFactory = ({ prompt, options }) => ({
     close() {}, async interrupt() {}, async setMcpServers() { return { errors: {} }; },
@@ -126,6 +127,7 @@ for (const interrupted of [false, true]) test(`session tool refresh ${interrupte
       if (interrupted) await session.interrupt();
       yield { type: 'result', is_error: false, result: 'Configured tools' };
       if (!interrupted) {
+        assert.equal(endedTurns, 0, 'a schema refresh must not hide the active desktop cursor');
         prompts.push((await input.next()).value.message.content);
         yield { type: 'result', is_error: false, result: 'Task complete' };
       }
@@ -139,6 +141,7 @@ for (const interrupted of [false, true]) test(`session tool refresh ${interrupte
   assert.equal(prompts.length, interrupted ? 1 : 2);
   if (!interrupted) assert.match(prompts[1], /Continue the original user task/);
   assert.equal(imageTurns, 1, 'internal continuation keeps successful image deduplication');
+  assert.equal(endedTurns, 1, 'only the final task result ends desktop cursor visibility');
   assert.equal(events.filter(event => event.type === 'result').length, 1, 'no premature completion event');
   session.close();
 });
@@ -214,4 +217,24 @@ test('repeat guard: identical calls in a row are refused, anything in between or
   call('Bash', { command: 'curl localhost:3000' });
   call('Bash', { command: 'curl localhost:3000' });
   assert.match(call('Bash', { command: 'curl localhost:3000' }).hookSpecificOutput.permissionDecisionReason, /until …; do sleep 2; done/);
+});
+
+
+test('desktop group is discoverable in English and Ukrainian and session Stop / close reach its lifecycle', async () => {
+  for (const prompt of ['Use Computer Use to open Calculator', 'Керуй програмою TextEdit']) {
+    const access = new ToolAccess({ groups: { computer: () => ({ servers: { computer: {} }, names: ['mcp__computer__computer_observe'] }) } });
+    access.attach({ setMcpServers: async () => ({ errors: {} }) });
+    await access.prepare(prompt);
+    assert.ok(access.enabled.has('computer'));
+  }
+  let aborts = 0, closes = 0;
+  queryFactory = () => ({ close() {}, async interrupt() {}, async *[Symbol.asyncIterator]() {} });
+  const session = new AgentSession({ id: 'desktop-stop', env: {}, emit() {}, toolAccess: {
+    attach() {}, abort() { aborts++; }, close() { closes++; },
+  } });
+  assert.equal((await session.askPermission('mcp__computer__computer_click', { targetId: 'approved-in-backend' }, {})).behavior, 'allow');
+  await session.interrupt();
+  assert.equal(aborts, 1);
+  session.close();
+  assert.ok(closes >= 1);
 });

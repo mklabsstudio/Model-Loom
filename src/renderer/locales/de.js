@@ -76,7 +76,6 @@
       // chat
       'Thinking…': 'Denkt nach…',
       'Connecting to the model…': 'Verbinde mit dem Modell…',
-      'Resumed': 'Fortgesetzt',
       'Sent': 'Gesendet',
       'Sent while working · picked up at the next step': 'Während der Arbeit gesendet · wird im nächsten Schritt berücksichtigt',
       'Copy': 'Kopieren',
@@ -384,6 +383,9 @@
       "Free model requests today": "Kostenlose Anfragen heute",
       "free tier": "kostenlose Stufe",
       "Set from the API side": "Von der API-Seite übernehmen",
+      "Only in Multi AI": "Nur in Multi AI",
+      "For image, video or audio models that cannot work on their own: the AI is hidden from the chat's AI menu and works only as a member of a Multi AI.": "Für Bild-, Video- oder Audiomodelle, die nicht allein arbeiten: Die KI fehlt im KI-Menü des Chats und arbeitet nur als Mitglied einer Multi AI.",
+      "This AI works only in a Multi AI.": "Diese KI arbeitet nur in einer Multi AI.",
       "Model Loom reads the limits the provider reports for this AI and shows them at the ring by the chat box and in Settings → Usage. Works only with some providers.": "Model Loom liest die Limits, die der Anbieter für diese KI meldet, und zeigt sie am Ring neben dem Eingabefeld und unter Einstellungen → Nutzung. Funktioniert nur bei manchen Anbietern.",
       "Check": "Prüfen",
       "This provider does not report its limits": "Dieser Anbieter meldet seine Limits nicht",

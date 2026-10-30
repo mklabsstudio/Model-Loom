@@ -7,7 +7,7 @@ export function roleTools(member, { lead = false, delegatedCode = false, agents 
   const custom = !!member?.custom?.trim();
   const tools = new Set(['Read', 'Glob', 'Grep', 'Skill']);
   if (lead) tools.add('AskUserQuestion');
-  if (custom || roles.some(r => ['code', 'design', 'testing', 'testing-noshot'].includes(r))) {
+  if (custom || roles.some(r => ['code', 'design', 'model3d', 'testing', 'testing-noshot'].includes(r))) {
     for (const name of ['Write', 'Edit', 'Bash']) tools.add(name);
   } else if (roles.some(r => ['text', 'docs'].includes(r)) && !delegatedCode) {
     for (const name of ['Write', 'Edit']) tools.add(name);
@@ -18,6 +18,7 @@ export function roleTools(member, { lead = false, delegatedCode = false, agents 
 }
 
 const MATCH = {
+  computer: /computer[ -]?use|@computer|desktop app|accessibility|керу(?:й|вати|вання).*програм|відкрий.*(?:калькулятор|textedit)|управл.*программ|настільн.*застосунк/i,
   images: /image|logo|png|illustrat|зображ|логотип|лого|картин|намал|изображ|рисунок/i,
   // A change to a picture that exists: edit, inpaint, outpaint, upscale, reference.
   image_edit: /\bedit|redraw|brighter|darker|remove (?:the )?background|upscale|inpaint|outpaint|змін|прибер|замін|яскрав|світліш|темніш|збільш|розшир|редаг|перемал|измен|убер|замен|ярче|светлее|темнее|увелич|перерис/i,

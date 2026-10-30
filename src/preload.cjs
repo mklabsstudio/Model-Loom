@@ -76,6 +76,8 @@ contextBridge.exposeInMainWorld('desk', {
   multiRoles: () => ipcRenderer.invoke('multi:roles'),
   saveMulti: (multi) => ipcRenderer.invoke('multi:save', multi),
   removeMulti: (id) => ipcRenderer.invoke('multi:remove', { id }),
+  orderProviders: (ids) => ipcRenderer.invoke('providers:order', { ids }),
+  orderMultis: (ids) => ipcRenderer.invoke('multi:order', { ids }),
   switchProvider: (id, provider) => ipcRenderer.invoke('session:provider', { id, provider }),
   answerPermission: (id, requestId, allow) => ipcRenderer.invoke('session:permission', { id, requestId, allow }),
   answerQuestion: (id, requestId, answers) => ipcRenderer.invoke('session:answer', { id, requestId, answers }),

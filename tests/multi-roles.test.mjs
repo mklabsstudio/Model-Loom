@@ -28,7 +28,7 @@ mock.module('@anthropic-ai/claude-agent-sdk', { namedExports: {
 } });
 let rulesDir;
 mock.module('electron', { namedExports: { app: { getPath: () => rulesDir }, shell: {} } });
-const { MultiTeam, ruleFits } = await import('../src/multi.js');
+const { MultiTeam, ruleFits, instructionFiles, instructionLines } = await import('../src/multi.js');
 const { listRules, rulesPrompt, rulesText } = await import('../src/rules.js');
 const { AgentSession } = await import('../src/sessions.js');
 const { roleTools } = await import('../src/tool-profile.js');
@@ -77,7 +77,7 @@ test('the lead can still inspect files, write prose, delegate and generate image
 });
 
 test('implementation roles, custom ownership and teams without a coder retain their tools', () => {
-  for (const roles of [['planning', 'code'], ['planning', 'design'], ['planning', 'testing']]) {
+  for (const roles of [['planning', 'code'], ['planning', 'design'], ['planning', 'model3d'], ['planning', 'testing']]) {
     const team = fixture(roles);
     assert.deepEqual(team.guardLeadTool(toolInput('Write', 'index.html')), {});
     assert.ok(!team.leadDisallowedTools().includes('Bash'));
@@ -397,6 +397,7 @@ test('a no-screenshot tester runs the checks without screenshots or pictures, an
   assert.ok(await deny({ tool_name: 'Read', tool_input: { file_path: 'shots/home.png' } }));
   assert.ok(await deny({ tool_name: 'Bash', tool_input: { command: 'npx playwright screenshot http://localhost:3000 a.png' } }));
   assert.ok(await deny({ tool_name: 'Bash', tool_input: { command: 'screencapture -x s.png' } }));
+  for (const tool of ['observe', 'click', 'press', 'type', 'key', 'scroll']) assert.ok(await deny({ tool_name: `mcp__computer__computer_${tool}`, tool_input: {} }));
   assert.equal(await deny({ tool_name: 'Bash', tool_input: { command: 'npm test' } }), false);
   assert.equal(await deny({ tool_name: 'Read', tool_input: { file_path: 'src/app.js' } }), false);
   assert.ok(roleTools({ roles: ['testing-noshot'] }).includes('Bash'));
@@ -470,4 +471,83 @@ test('a lead with Code planning gets a separate planning run when its brief has 
   const ask = coder.options.mcpServers.planner.tools[0].callback;
   await ask({ question: 'Where does the total go?' });
   assert.equal(runs.at(-1).options.resume, 'sdk-opus-model', 'the question resumes the planning session');
+});
+
+test('3D planner plans before modeling, resumes its session, limits questions and resets for the next task', async () => {
+  const team = planningTeam([{ provider: 'nemo', roles: ['planning'] }, { provider: 'opus', roles: ['model3d-planning'] }, { provider: 'qwen', roles: ['model3d'] }]);
+  assert.match(team.leadPrompt(), /3D model planning[^]*ask_3d_model_planner/);
+  const start = runs.length;
+  await team.run(team.multi.members[2], 'Build a rally bike as assets/bike.glb');
+  const [plan, modeler] = runs.slice(start);
+  assert.equal(runs.length - start, 2);
+  assert.match(plan.input, /Plan this 3D modeling task/);
+  assert.match(plan.options.systemPrompt.append, /silhouette and proportions/);
+  const guidance = plan.options.systemPrompt.append;
+  for (const section of ['1. Reference and style:', '2. Shape contract:', '3. Construction:', '4. Surface and materials:', '5. Visual checkpoints:', '6. Delivery:']) {
+    assert.ok(guidance.includes(section), section);
+  }
+  assert.match(guidance, /Do not assume photos from the parent chat are visible/);
+  assert.match(guidance, /host-local anchors/);
+  assert.match(guidance, /autonomous work checkpoints, not user approval gates/);
+  assert.match(team.leadPrompt(), /explicit reference manifest/);
+  assert.deepEqual(plan.options.tools, ['Read', 'Glob', 'Grep']);
+  for (const tool of ['Write', 'Bash']) assert.equal((await plan.options.canUseTool(tool, {})).behavior, 'deny');
+  assert.match(modeler.input.message.content, /Implementation plan from Opus \(3D model planning\)/);
+  assert.ok(roleTools({ roles: ['model3d'] }).includes('Bash'));
+  assert.ok(!roleTools({ roles: ['model3d-planning'] }).includes('Write'));
+  const ask = modeler.options.mcpServers.planner.tools[0].callback;
+  for (let i = 0; i < 3; i++) assert.equal((await ask({ question: 'How should the wheel topology change?' })).isError, undefined);
+  assert.equal(runs.at(-1).options.resume, 'sdk-opus-model');
+  const before = runs.length;
+  assert.ok((await ask({ question: 'Fourth?' })).isError);
+  assert.equal(runs.length, before);
+  await team.run(team.multi.members[2], 'Build a helmet');
+  const nextModeler = runs.at(-1);
+  assert.equal((await nextModeler.options.mcpServers.planner.tools[0].callback({ question: 'Which construction?' })).isError, undefined);
+  const nextPlan = runs[before];
+  assert.equal(nextPlan.options.resume, undefined, 'a new task starts a fresh planning session');
+});
+
+test('3D planning always uses a separate session even for a planning lead; no self-consultation', async () => {
+  const team = planningTeam([{ provider: 'opus', roles: ['planning', 'model3d-planning'] }, { provider: 'qwen', roles: ['model3d'] }]);
+  const start = runs.length;
+  await team.run(team.multi.members[1], 'Make a bike\nImplementation plan:\n1. Build wheels');
+  assert.equal(runs.length - start, 2);
+  assert.equal(runs[start].options.model, 'opus-model');
+  assert.equal(team.planningFor(team.multi.members[0], 'test', 'model3d'), null);
+  team.multi.members[1].roles = ['code'];
+  assert.equal(team.planningFor(team.multi.members[1], 'test'), null);
+});
+
+test('code and 3D planners keep separate sessions, plans and question budgets for a dual-role member', async () => {
+  const team = planningTeam([{ provider: 'nemo', roles: ['planning', 'code-planning'] }, { provider: 'opus', roles: ['model3d-planning'] }, { provider: 'qwen', roles: ['code', 'model3d'] }]);
+  const start = runs.length;
+  await team.run(team.multi.members[2], 'Create a procedural bike asset');
+  const [codePlan, modelPlan, worker] = runs.slice(start);
+  assert.equal(codePlan.options.model, 'nemo-model');
+  assert.equal(modelPlan.options.model, 'opus-model');
+  assert.match(worker.input.message.content, /Code planning[^]*3D model planning/);
+  const tools = worker.options.mcpServers.planner.tools;
+  assert.equal(tools.length, 2);
+  for (let i = 0; i < 3; i++) await tools[0].callback({ question: 'Code structure?' });
+  assert.ok((await tools[0].callback({ question: 'Fourth code question?' })).isError);
+  assert.equal((await tools[1].callback({ question: 'Improve silhouette?' })).isError, undefined);
+  assert.equal(runs.at(-1).options.resume, 'sdk-opus-model');
+});
+
+test('every brief names the instruction files, so a member does not search the disk for them', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-home-'));
+  const project = path.join(home, 'Documents', 'Game');
+  fs.mkdirSync(path.join(project, '.claude'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.claude'));
+  for (const file of [path.join(home, '.claude', 'CLAUDE.md'), path.join(home, 'Documents', 'AGENTS.md'), path.join(project, 'AGENTS.md'), path.join(project, '.claude', 'CLAUDE.md')]) fs.writeFileSync(file, 'x');
+  const files = instructionFiles(project, home);
+  assert.deepEqual(files, [path.join(home, '.claude', 'CLAUDE.md'), path.join(home, 'Documents', 'AGENTS.md'), path.join(project, 'AGENTS.md'), path.join(project, '.claude', 'CLAUDE.md')]);
+  assert.match(instructionLines(project, home), /do not search for AGENTS\.md/);
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-bare-'));
+  assert.match(instructionLines(bare, bare), /has no AGENTS\.md or CLAUDE\.md/);
+  fs.rmSync(bare, { recursive: true, force: true });
+  const { brief } = fixture().assigned('Build the page');
+  assert.match(brief, /^Build the page[^]*# Instruction files[^]*do not search outside the project folder/);
+  fs.rmSync(home, { recursive: true, force: true });
 });

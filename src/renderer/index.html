@@ -47,7 +47,14 @@
     <div id="sidebar-resize" class="sidebar-resize"></div>
     <button id="new-session" class="new-chat"><svg class="side-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v13M3.5 10h13"/></svg><span>New session</span></button>
     <button id="search-chats" class="new-chat" type="button"><svg class="side-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.75" cy="8.75" r="5.25"/><path d="M12.6 12.6l4 4"/></svg><span>Search</span></button>
-    <div id="chat-list" class="chat-list"></div>
+    <div id="chat-list" class="chat-list" aria-busy="true">
+      <!-- Shown until the saved chats are read (refreshHistory). -->
+      <div class="chat-skeleton" aria-hidden="true">
+        <span class="skeleton-title" style="--w: 22%"></span><span class="skeleton-row" style="--w: 82%"></span><span class="skeleton-row" style="--w: 64%"></span><span class="skeleton-row" style="--w: 90%"></span><span class="skeleton-row" style="--w: 58%"></span>
+        <span class="skeleton-title" style="--w: 30%"></span><span class="skeleton-row" style="--w: 70%"></span><span class="skeleton-row" style="--w: 86%"></span><span class="skeleton-row" style="--w: 52%"></span>
+        <span class="skeleton-title" style="--w: 26%"></span><span class="skeleton-row" style="--w: 76%"></span><span class="skeleton-row" style="--w: 60%"></span>
+      </div>
+    </div>
     <div class="sidebar-footer">
       <img class="app-badge" src="icon.png" alt="" aria-hidden="true">
       <span class="app-name">Model Loom</span>

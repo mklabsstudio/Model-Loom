@@ -112,7 +112,7 @@ rm -rf "/Applications/Model Loom.app" && cp -R "dist/mac-arm64/Model Loom.app" /
 
 ```sh
 npm start           # run from source
-npm run dist:win    # → dist/Model-Loom-Setup-0.1.9.exe (NSIS installer) and dist/win-unpacked
+npm run dist:win    # → dist/Model-Loom-Setup-0.2.0.exe (NSIS installer) and dist/win-unpacked
 ```
 
 `dist:win` skips electron-builder's native rebuild (`-c.npmRebuild=false`): node-pty ships N-API prebuilds for
@@ -286,3 +286,90 @@ the normal `~/.claude`; the sidebar history reads the same folder.
 - `src/settings.js`: settings file, keychain-encrypted key, environment for the agent process
 - `scripts/`: macOS app identity for the development app (`postinstall`) and the packaged build (`afterPack`)
 - `src/renderer/`: the chat window (streaming text and thinking, tool cards, permission prompts)
+
+
+### Desktop Computer Use (macOS 14+ and Windows 10/11 x64)
+
+Codex and other chat agents can use approved desktop apps through Model Loom’s local
+`computer` tool group. The existing Codex app-server login supplies the OpenAI model;
+no additional OpenAI API key is needed. Local controls use macOS Accessibility and
+ScreenCaptureKit, or Windows UI Automation, PrintWindow and SendInput. This is Model
+Loom’s own integration; the official OpenAI desktop plugin is not embedded or redistributed.
+
+Run `npm run build:computer` to compile the helper on its target OS: Xcode Command Line
+Tools on macOS, or .NET Framework 4.8 on Windows. `npm start` builds it automatically.
+Packaging embeds the helper outside app.asar. A Mac cross-build of Windows requires a
+current Windows-built helper and its .sha256 marker in `build/computer-use/win32-x64`;
+the build rejects missing/stale prebuilds. End users do not need developer tools.
+
+Ask: “Use Computer Use to open Calculator and calculate 12 × 34.” The agent loads
+`computer` with `mcp__tools__enable_tools`, checks `computer_status`, lists running apps,
+asks for access with `computer_open`, then calls `computer_observe`. On Windows, use
+the exact `appId` from `computer_apps` to connect to a running app, or supply an absolute
+local `.exe` path without arguments to launch it. Apps that redirect startup (including
+some packaged app aliases) need a fresh running `appId`. On macOS, `appId` or the
+backward-compatible `bundleId` accepts a bundle ID, such as `com.apple.TextEdit`.
+
+On macOS, enable **Accessibility** and **Screen Recording** for Model Loom (or its helper)
+in **System Settings → Privacy & Security**. `computer_request_permissions` opens the
+system prompts; restart after granting access if macOS requires it. Windows requires an
+unlocked interactive desktop and has no equivalent system permission toggles. Model Loom
+asks for approval of each app in its own window on both platforms, including in Allow everything
+mode: **Allow in this chat** (blue), **Allow Once** (gray) or **Deny** (red); Esc or closing it denies.
+**Allow Once** grants access for the current task and expires on completion or Stop.
+**Allow in this chat** remembers the app for that saved chat, including subsequent
+`computer_open` calls and other AI members in that chat. It survives AI changes, context
+compression, closing the chat tab and restarting Model Loom, and is never shared with another chat.
+`computer_release` or deleting the chat revokes that app's approval and targets for the chat.
+Each connection still checks the executable path and process identity; a changed path needs
+a new approval, and restarting an app needs a new target even when its chat approval remains.
+
+The agent can capture one window, read its Accessibility/UI Automation tree, activate
+accessible controls, click, type Unicode text, send key chords and scroll. Windows UIA
+supports Invoke, Select and Toggle; password field values are omitted. Coordinates use
+image pixels. Every action consumes the latest snapshot and returns a fresh observation.
+A changed process, stale snapshot, moved window, different foreground window or an
+obstructed click is refused. After an uncertain result, observe before retrying input.
+
+**Controls use the foreground.** Keep the computer unlocked and avoid using the target
+while the agent operates it. Chats share a queue so desktop actions cannot overlap.
+Stop with the chat **Stop** button, **⌘⇧Esc** on macOS, **Ctrl+Alt+Esc** on Windows, or
+**Stop Computer Use** in the tray menu. Stop cancels active/queued operations and
+invalidates snapshots; input already delivered cannot be undone.
+
+Windows input respects normal Windows access boundaries. Elevated apps, secure/UAC
+screens, protected content, apps that cannot render a PrintWindow capture, minimized
+windows and apps with incomplete UI Automation may need manual interaction. Windows
+keys that switch to other apps or invoke OS-level UI are refused. The integration does
+not request elevation or disable security controls, and does not provide background control.
+Windows wheel deltas use wheel units (120 per notch); macOS scroll deltas use pixels.
+
+Run `npm run test:computer` for bridge/permission tests. On an unlocked Windows desktop,
+`npm run test:computer:windows` builds a disposable test window and verifies real screenshots,
+Unicode input, keyboard chords, mouse clicks, UIA Invoke/Toggle, scrolling and refusal of
+changed windows/processes, stale UIA elements and app-switching keys. It does not open
+user documents or sign in to an OpenAI account.
+
+On macOS, `npm run test:computer:mac` exercises the helper entry point and the actual
+ScreenCaptureKit desktop-independent filter and PNG capture with a disposable window
+in the test process. It requires a graphical login; current-process capture testing
+requires macOS 14.4+. It does not request access to other apps or change TCC permissions.
+
+`npm run test:computer:mac:focus` checks that an unsupported AXRaise does not block
+a window that actually receives focus, that a successful AXRaise does not grant input
+to the wrong window, and that the production activation path brings Calculator forward
+from the background. It restores the previously active application and sends no input
+to Calculator. The helper runs an AppKit event loop so focus notifications are serviced.
+
+Computer Use shows a translucent AI cursor on macOS and Windows. It moves to the
+next click, scroll point or accessible control and briefly pulses after a successful
+action. Keyboard activity follows the last confirmed pointer location in that window.
+The overlay is click-through and non-focusable; it hides before native hit-testing,
+input and screenshots, then returns to its last confirmed point while the AI thinks.
+It stays visible between actions until the task finishes, fails, or is stopped; Stop,
+release and chat closure hide it immediately. Observing the same window restores it
+after capture, with its position updated if the window moved.
+Windows physical coordinates are converted to display-independent Electron coordinates.
+The indicator does not move the real system pointer or change the foreground control mode.
+Run `npm run test:computer:cursor` for geometry/lifecycle tests; run
+`electron tests/computer-cursor-ui.cjs` for the real-window focus and visibility check.

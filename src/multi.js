@@ -2,6 +2,9 @@
 // else the first): the chat runs on its server, and it hands work of the other members' roles to them
 // through the `delegate` tool. Each member keeps its own Claude Code session for the whole chat, so the
 // Coder that drew the hero image remembers it when asked for the icons. Rules format: Multi_Readme.md.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { query, createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { claudeExecutable, guardRepeats, MessageQueue, sdkToolEnv, THINKING } from './sessions.js';
@@ -29,6 +32,13 @@ export const ROLES = [
     limits: 'writes and edits no files and runs no commands; reads only the code it needs; no code longer than a signature or a few lines',
   },
   {
+    id: 'model3d-planning', label: '3D model planning',
+    owns: 'planning each 3D modeling task: silhouette, proportions, construction order, geometry, materials, UVs, export and validation; advising the modeler during execution',
+    input: 'modeling task, references and relevant project files, target engine, units, budgets and output format',
+    output: 'a concise six-section construction brief: reference/style, shape contract, part construction and attachments, surface/material recipe, visual checkpoints, delivery constraints; short corrective answers grounded in the current geometry',
+    limits: 'reads only relevant files with Read, Glob and Grep; writes no files and runs no commands; guides the modeler rather than implementing the model; at most three follow-up consultations per modeling task',
+  },
+  {
     id: 'text', writes: true, label: 'Text generation',
     owns: 'prose: page copy, descriptions, articles, messages, UI texts',
     input: 'topic, audience, tone, language, length, where the text goes',
@@ -48,6 +58,13 @@ export const ROLES = [
     input: 'for each image: purpose, subject, style, size in px, format, file path to save to',
     output: 'for each image: saved file path, size, alt text',
     limits: 'saves real files in the project (an image model saves PNG; a chat model draws SVG unless a tool for another format exists); never returns only a description',
+  },
+  {
+    id: 'model3d', writes: true, label: '3D model generation',
+    owns: 'creating 3D assets from descriptions and references: geometry, materials, UVs, textures, procedural model scripts and export; validating its own assets',
+    input: 'object and references, visual style, dimensions and units, target engine, axes and pivot, triangle and texture budgets, output paths and format; required moving parts or rig',
+    output: 'saved model and editable source or reproducible script, preview paths when rendering is available, dimensions, axes and pivot, triangle/material/texture counts, export reload checks and known limitations',
+    limits: 'uses only available modeling or generation tools; first checks silhouette and proportions, then details; keeps scripts within the asset scope and leaves application integration to the coder; preserves project units and conventions; defaults to GLB for game assets when no format is specified; checks normals, geometry, materials and texture paths, then reopens the exported file; never presents an image, unexecuted script or unchecked export as a verified 3D model; reports unavailable tools and missing checks honestly',
   },
   {
     id: 'video', label: 'Video generation',
@@ -138,10 +155,11 @@ export const CUSTOM_TEMPLATE = [
 const roleById = Object.fromEntries(ROLES.map((role) => [role.id, role]));
 
 // Roles that write and run code; testing-noshot is Testing & debugging that checks without screenshots.
-const BUILD_ROLES = ['code', 'design', 'testing', 'testing-noshot'];
+const BUILD_ROLES = ['code', 'design', 'model3d', 'testing', 'testing-noshot'];
 const TESTING = ['testing', 'testing-noshot'];
 // Code planning: one AI per team plans each code task for the coder and answers its questions (consult).
 export const codePlannerOf = (multi) => multi.members.find((m) => m.roles.includes('code-planning')) || null;
+export const modelPlannerOf = (multi) => multi.members.find((m) => m.roles.includes('model3d-planning')) || null;
 const QUESTIONS_PER_TASK = 3;
 const PLANNER_TURNS = 12;
 // A brief that already carries an implementation plan (the lead wrote one, e.g. for a new project): no separate planning run.
@@ -159,7 +177,7 @@ export const noScreenshots = (member) => !!member?.roles.includes('testing-nosho
 const PICTURE = /\.(?:png|jpe?g|gif|webp|bmp|tiff?|ico|avif|heic)$/i;
 const SCREENSHOT_COMMAND = /\bscreencapture\b|\bscrot\b|gnome-screenshot|playwright\s+screenshot|--screenshot\b|\.screenshot\(/i;
 function screenshotCall({ tool_name: name, tool_input: input = {} }) {
-  if (name === 'mcp__browser__browser_screenshot') return true;
+  if (name === 'mcp__browser__browser_screenshot' || /^mcp__computer__computer_(observe|click|press|type|key|scroll)$/.test(name)) return true;
   if (name === 'Read') return PICTURE.test(input.file_path || '');
   if (name === 'Bash') return SCREENSHOT_COMMAND.test(input.command || '');
   return false;
@@ -315,6 +333,7 @@ export function leadPrompt(multi, nameOf, hasServer = () => false) {
       `- You do not implement code or run shell commands${customCode(lead.custom) ? ', except the files your Custom rules name' : ''}: HTML/CSS/JavaScript, file integration and shell work go to "${nameOf(coder.provider)}". You inspect with Read/Glob/Grep${checker ? '' : ' and review the result in the browser'}; your Text generation role (if selected) supplies the copy.`,
     ] : []),
     ...codePlanLines(multi, lead, coder, nameOf),
+    ...modelPlanLines(multi, lead, nameOf),
     ...(checker && noScreenshots(checker) ? [
       `- Running the result, the browser and tests are "${nameOf(checker.provider)}"'s work: rules and skills that say to verify name what must be checked, not who checks. It checks without screenshots (tests, logs, page text and DOM): put the checks in its brief, do not ask it for screenshots, and judge its report.`,
     ] : checker ? [
@@ -331,7 +350,7 @@ export function leadPrompt(multi, nameOf, hasServer = () => false) {
     ...media.filter((id) => MEDIA_HOW[id]).map((id) => MEDIA_HOW[id]),
     ...sharingLines(others, nameOf, hasServer),
     ...(delegates ? [
-      '- Call `mcp__multi__delegate` yourself with the member\'s name exactly as written above. The member does not see this chat: a brief carries everything its Brief line asks for, with exact project paths to write to.',
+      '- Call `mcp__multi__delegate` yourself with the member\'s name exactly as written above. The member does not see this chat: a brief carries everything its Brief line asks for, with exact paths to write to and to read (it never searches the disk).',
       '- Members share the project folder. Send independent briefs in parallel (several delegate calls in one message); wait only where the next step needs a result.',
       '- Read each result and use the files it names; if it is wrong or missing, delegate again with what to fix.',
     ] : []),
@@ -348,13 +367,58 @@ function codePlanLines(multi, lead, coder, nameOf) {
   return [`- Code planning is "${nameOf(planner.provider)}"'s: Model Loom has it plan each code task and adds the plan to the coder's brief. Your brief says what to build; leave how to the plan, and do not delegate to "${nameOf(planner.provider)}" for it. ${asks}`];
 }
 
+function modelPlanLines(multi, lead, nameOf) {
+  const planner = modelPlannerOf(multi);
+  const modelers = multi.members.filter((m) => m !== planner && m.roles.includes('model3d'));
+  if (!planner || !modelers.length) return [];
+  return [`- 3D model planning is "${nameOf(planner.provider)}"'s: Model Loom runs a separate read-only planning session before each modeling task and adds its implementation plan to the modeler's brief. Send the requirements and an explicit reference manifest: accessible image/asset paths or descriptions, available views, target style, identity cues, dimensions or estimated ratios, output format and constraints. Photos in your chat are not automatically visible to the planner or modeler; state unavailable evidence and do not claim photo-based validation from prose alone. Do not delegate separately for the plan. Each modeler may ask it up to ${QUESTIONS_PER_TASK} questions per task via mcp__planner__ask_3d_model_planner. This is independent of Code planning, including when you hold both roles.`];
+}
+
 // The system prompt of the Code planning AI when it plans or answers the coder (consult).
-function plannerPrompt(multi, planner, coder, nameOf) {
+function plannerPrompt(multi, planner, coder, nameOf, domain = 'code') {
+  if (domain === 'model3d') return [
+    `# Multi AI team "${multi.name}": 3D model planning`,
+    `You are ${nameOf(planner.provider)}, the 3D model planner. "${nameOf(coder.provider)}" creates the model; you only guide it.`,
+    'Read only relevant project files and supplied references with Read, Glob, Grep. Write no files and run no commands. Do not implement the model.',
+    'Name the exact path of every file the modeler must read or change; it does not search the disk for them.',
+    'Give a concise, actionable construction brief for the model itself, not a website or a generic checklist. Preserve the user\'s chosen style. Prioritize silhouette and proportions, then landmarks and attachment, secondary forms, surface, materials and export. Use the following six numbered sections; omit irrelevant detail without dropping the visual checks.',
+    '1. Reference and style: list supplied image/file paths or descriptions, available views and missing evidence. Do not assume photos from the parent chat are visible here or to the modeler; flag unavailable images and request accessible references through the lead, while planning what the evidence supports. Distinguish observed dimensions from estimates and assumptions. Name 3–5 identity cues and translate the style into shape language, edge treatment, detail density, surface scale and material response. “Realistic”, “cute” or “high quality” alone is not a style specification.',
+    '2. Shape contract: define axes, units or arbitrary scale, bounding ratios, main masses, negative spaces and 6–12 useful part-local landmarks with dimensions or estimated ranges. Specify critical above/below, front/behind and inside/outside relationships. Do not invent precise photo measurements or physical dimensions. Preserve intended asymmetry and pose. A rough percentage from one perspective is not a universal placement rule.',
+    '3. Construction: name the primary and secondary parts and the method for each, explain why it matches the reference, and order the work. Choose ellipsoids/capsules for appropriate soft forms, profile extrusions and bevels for manufactured forms, lathe profiles for rotational objects, sweeps for tubes and curves, sheets with thickness for thin parts. Do not force every object into spheres or one continuous capsule. Give host-local anchors, orientations and overlap/contact/clearance requirements for attached parts. Check the actual local host surface, not just global bounding boxes. Name editable parameters and model-source paths; keep preview code separate. No full implementation bodies.',
+    '4. Surface and materials: prototype one representative patch before repetition. Use geometry for silhouette/parallax/relief, bump or normals for fine light response, color maps or vertex colors for markings. Specify feature spacing, thickness, relief and direction relative to part size; seed variation only where appropriate. Cover relevant small parts consistently. Require stable right-handed tangent frames, smooth normals and seam/pole checks for procedural surfaces. State material families and roughness/metalness/transmission intent; preserve UV direction and texture density. Do not copy unit-dependent offsets or bump strength between differently sized models.',
+    '5. Visual checkpoints: require plain-material front/side blockout before surface detail, then attachment/landmark close-ups, then final front/side/three-quarter and useful back/top views under consistent framing and neutral light. For each checkpoint state the visible pass condition and likely defect to fix. Inspect silhouette, proportions, negative spaces, attachment, detail scale and material response separately. A running viewer, syntax pass, frame rate, screenshot file or modeler self-report does not prove resemblance. Report observed mismatch → changed part/parameter → rechecked views. After two ineffective fixes measure the geometry or revise the construction instead of guessing again. These are autonomous work checkpoints, not user approval gates.',
+    '6. Delivery: give output/source paths, root/pivot, moving parts only if requested, actual tool constraints and budgets if supplied, export format and reload checks. Keep the asset independent of lights, floor and UI. Verify exported transforms, normals, geometry, materials, instance colors and texture resources. Flag unverified appearance or export honestly. Do not fabricate a polygon budget, create unrelated UI work or promise an exact reconstruction from insufficient evidence.',
+    'Answer follow-up questions briefly: observed defect and evidence, likely construction cause, exact part/parameter to change, views to recheck. Preserve the chosen style and correct constraints. If the question supplies no render or measurements, distinguish a hypothesis from a verified diagnosis; improve the plan when the modeler finds a problem.',
+  ].join('\n');
   return [
     `# Multi AI team "${multi.name}": Code planning`,
     `You are ${nameOf(planner.provider)}, the code planner of this team. "${nameOf(coder.provider)}" writes the code; you only guide it.`,
     'Read only the code you need (Read, Glob, Grep). Write no files and give no full code: at most a signature or a few lines.',
-    'Keep every answer short: numbered steps or a few lines, with exact file paths and function names.',
+    'Keep every answer short: numbered steps or a few lines, with exact file paths and function names. Name every file the coder must read or change; it does not search the disk for them.',
+  ].join('\n');
+}
+
+// The instruction files the AIs read for this folder: the user's, then each folder from the top down to the project.
+// A member is told where they are so it does not hunt for them: `find ~ -name AGENTS.md` walks Music, Photos and
+// Downloads, and macOS asks the user about each one.
+const INSTRUCTION_NAMES = ['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', 'CLAUDE.local.md', path.join('.claude', 'CLAUDE.md')];
+export function instructionFiles(cwd, home = os.homedir()) {
+  const dirs = [];
+  for (let dir = path.resolve(cwd); dir !== path.dirname(dir); dir = path.dirname(dir)) dirs.unshift(dir);
+  const user = [path.join(home, '.claude', 'CLAUDE.md'), path.join(process.env.CODEX_HOME || path.join(home, '.codex'), 'AGENTS.md')];
+  const files = [...user, ...dirs.flatMap((dir) => INSTRUCTION_NAMES.map((name) => path.join(dir, name)))];
+  return [...new Set(files)].filter((file) => { try { return fs.statSync(file).isFile(); } catch { return false; } });
+}
+
+// Added to every brief, so the planner and the member get the same paths.
+export function instructionLines(cwd, home) {
+  const files = instructionFiles(cwd, home);
+  return [
+    '# Instruction files',
+    files.length
+      ? `Model Loom found these for this project: ${files.map((file) => `\`${file}\``).join(', ')}. There are no others: read these when you need them, and do not search for AGENTS.md, CLAUDE.md or other instruction files anywhere else.`
+      : 'This project has no AGENTS.md or CLAUDE.md, in its folder or a parent folder: do not search for them.',
+    'Every other file you need is in the project folder or named in this brief: do not search outside the project folder.',
   ].join('\n');
 }
 
@@ -485,6 +549,7 @@ export class MultiTeam {
       task,
       ...(chosenSkills.length ? [`Skills for this task (chosen by the lead): ${chosenSkills.map((s) => `\`${s.tool}\``).join(', ')}. Load each with the Skill tool before you start and follow it.`] : []),
       ...(ruleText ? [`# Rules for this task (chosen by the lead)\n${ruleText}`] : []),
+      instructionLines(this.cwd),
     ].join('\n\n');
     return { brief, unknown };
   }
@@ -592,13 +657,19 @@ export class MultiTeam {
     // The member's own thinking level from the team settings, else the chat's current one.
     const thinking = THINKING[member.thinking] || THINKING[this.session?.thinking];
     const disallowed = [...(this.disallowedTools || []), ...(noScreenshots(member) ? ['mcp__browser__browser_screenshot'] : [])];
-    const planning = this.planningFor(member, task);
+    const plans = ['code', 'model3d'].map((domain) => this.planningFor(member, task, domain)).filter(Boolean);
+    const planning = plans.length ? {
+      brief: async () => { for (const plan of plans) task = await plan.brief(task); return task; },
+      prompt: plans.map((plan) => plan.prompt).join('\n\n'),
+      server: createSdkMcpServer({ name: 'planner', alwaysLoad: true, version: '1.0.0', tools: plans.flatMap((plan) => plan.tools) }),
+    } : null;
     if (planning) {
       task = await planning.brief();
       if (toolAccess) toolAccess.servers.planner = planning.server;
     }
     const mcpServers = toolAccess ? toolAccess.servers : planning ? { planner: planning.server } : null;
     const abortController = new AbortController();
+    abortController.signal.addEventListener('abort', () => toolAccess?.abort?.(), { once: true });
     this.running.add(abortController);
     const progress = (text) => this.session?.emit({ type: 'multi_progress', agent: name, text });
     const files = new Set();
@@ -678,6 +749,7 @@ export class MultiTeam {
             input.push({ type: 'user', message: { role: 'user', content: continuation }, parent_tool_use_id: null, session_id: this.memberSessions.get(member.provider) || '' });
             continue;
           }
+          toolAccess?.endTurn?.();
           result = message.result || '';
           failed = message.is_error;
           await shot;
@@ -688,6 +760,7 @@ export class MultiTeam {
     } catch (error) {
       if (!limitReached) throw error;
     } finally {
+      toolAccess?.close?.();
       input.close();
       this.running.delete(abortController);
       progress('');
@@ -704,30 +777,32 @@ export class MultiTeam {
   // Code planning for a coder's task: null unless the team has a planner and this member codes for it. brief() is the
   // task with the plan (another member plans it first; a planning lead already wrote it); server carries
   // ask_code_planner, a few questions per task in one planner session.
-  planningFor(member, task) {
-    const planner = codePlannerOf(this.multi);
-    if (!planner || planner === member || !member.roles.includes('code')) return null;
+  planningFor(member, task, domain = member.roles.includes('model3d') ? 'model3d' : 'code') {
+    const modeling = domain === 'model3d';
+    const planner = modeling ? modelPlannerOf(this.multi) : codePlannerOf(this.multi);
+    if (!planner || planner === member || !member.roles.includes(domain)) return null;
+    const label = modeling ? '3D model planning' : 'Code planning';
+    const toolName = modeling ? 'ask_3d_model_planner' : 'ask_code_planner';
     const plannerName = this.nameOf(planner.provider);
     const ref = { session: null };
     let asked = 0;
-    const consult = (text) => this.consult(planner, member, text, ref);
+    const consult = (text) => this.consult(planner, member, text, ref, domain);
     return {
-      brief: async () => {
-        if (planner === this.lead && hasPlan(task)) return task;
+      brief: async (currentTask = task) => {
+        const task = currentTask;
+        if (!modeling && planner === this.lead && hasPlan(task)) return task;
         try {
-          const plan = await consult(`Plan this code task for ${this.nameOf(member.provider)}.\n\n# Task\n${task}`);
-          return plan ? `${task}\n\n# Implementation plan from ${plannerName} (Code planning)\nFollow it; where it does not fit the code, do what works and say why in the report.\n${plan}` : task;
+          const plan = await consult(`Plan this ${modeling ? '3D modeling' : 'code'} task for ${this.nameOf(member.provider)}.\n\n# Task\n${task}`);
+          return plan ? `${task}\n\n# Implementation plan from ${plannerName} (${label})\nFollow it; where it does not fit the project, do what works and say why in the report.\n${plan}` : task;
         } catch (error) {
           return `${task}\n\n(No implementation plan: ${plannerName} could not make one: ${error.message})`;
         }
       },
-      prompt: `# Code planning\n${plannerName} plans how the code is built; asking costs little and saves rework. Call mcp__planner__ask_code_planner before you go on when:\n- the plan does not fit the code you found, or skips a part you have to build;\n- you are choosing between two approaches (structure, state, where a change belongs) that the plan does not name;\n- you are about to change a file or function the plan does not mention;\n- the same fix failed twice.\nAsk one self-contained question: the file, the function, the options you see and which one you lean to. At most ${QUESTIONS_PER_TASK} questions per task; names, styling and other small things you decide yourself. In your report, list the questions you asked, or write "Questions to ${plannerName}: none".`,
-      server: createSdkMcpServer({
-        name: 'planner',
-        alwaysLoad: true,
-        version: '1.0.0',
-        tools: [tool('ask_code_planner', `Ask ${plannerName}, the team's code planner, how to build a part of this task: when the plan does not fit the code, two approaches compete, or a fix failed twice. Up to ${QUESTIONS_PER_TASK} questions per task.`,
-          { question: z.string().describe('Self-contained: the file, the function, what you are deciding and the options') },
+      prompt: modeling
+        ? `# 3D model planning\n${plannerName} plans the model before you build it. Call mcp__planner__${toolName} when proportions or topology fail, tools or budgets differ from the plan, you are choosing a construction or material approach, or a fix failed twice. Include the affected asset, current result, constraints, alternatives and your proposed next step. At most ${QUESTIONS_PER_TASK} questions per task. Report questions asked or "Questions to ${plannerName}: none".`
+        : `# Code planning\n${plannerName} plans how the code is built; asking costs little and saves rework. Call mcp__planner__ask_code_planner before you go on when:\n- the plan does not fit the code you found, or skips a part you have to build;\n- you are choosing between two approaches (structure, state, where a change belongs) that the plan does not name;\n- you are about to change a file or function the plan does not mention;\n- the same fix failed twice.\nAsk one self-contained question: the file, the function, the options you see and which one you lean to. At most ${QUESTIONS_PER_TASK} questions per task; names, styling and other small things you decide yourself. In your report, list the questions you asked, or write "Questions to ${plannerName}: none".`,
+      tools: [tool(toolName, `Ask ${plannerName}, the team's ${label} advisor, how to build a part of this task: when the plan does not fit the code, two approaches compete, or a fix failed twice. Up to ${QUESTIONS_PER_TASK} questions per task.`,
+          { question: z.string().describe('Self-contained: affected file or asset, current result, what you are deciding and the options') },
           async ({ question }) => {
             if (asked >= QUESTIONS_PER_TASK) return { content: [{ type: 'text', text: `No questions left for this task (${QUESTIONS_PER_TASK}). Decide yourself and name the choice in your report.` }], isError: true };
             asked++;
@@ -738,25 +813,25 @@ export class MultiTeam {
               return { content: [{ type: 'text', text: `${plannerName} could not answer: ${error.message}. Decide yourself.` }], isError: true };
             }
           })],
-      }),
     };
   }
 
   // One turn of the Code planning AI: read-only tools, no skills or plugins, a short answer. ref.session keeps the
   // plan and the code it read for the coder's questions in the same task.
-  async consult(planner, coder, text, ref) {
+  async consult(planner, coder, text, ref, domain = 'code') {
     const name = this.nameOf(planner.provider);
     const blocked = this.usage?.blocked(planner.provider);
     if (blocked) throw new Error(blocked);
     const { env, model, queryFactory } = await this.memberEnv(planner.provider);
     const thinking = THINKING[planner.thinking] || THINKING[this.session?.thinking];
     const abortController = new AbortController();
+    abortController.signal.addEventListener('abort', () => toolAccess?.abort?.(), { once: true });
     this.running.add(abortController);
     const progress = (line) => this.session?.emit({ type: 'multi_progress', agent: name, text: line });
     let limitReached = '';
     let result = '';
     let failed = false;
-    progress(ref.session ? `answering ${this.nameOf(coder.provider)}…` : 'planning the code…');
+    progress(ref.session ? `answering ${this.nameOf(coder.provider)}…` : domain === 'model3d' ? 'planning the 3D model…' : 'planning the code…');
     try {
       const run = (queryFactory || query)({
         prompt: text,
@@ -776,8 +851,8 @@ export class MultiTeam {
           abortController,
           canUseTool: async (toolName, input) => (['Read', 'Glob', 'Grep'].includes(toolName)
             ? { behavior: 'allow', updatedInput: input }
-            : { behavior: 'deny', message: 'The code planner only reads code.' }),
-          systemPrompt: { type: 'preset', preset: 'claude_code', append: plannerPrompt(this.multi, planner, coder, this.nameOf) },
+            : { behavior: 'deny', message: 'The planner only reads relevant project files.' }),
+          systemPrompt: { type: 'preset', preset: 'claude_code', append: plannerPrompt(this.multi, planner, coder, this.nameOf, domain) },
         },
       });
       for await (const message of run) {

@@ -472,6 +472,7 @@ export class AgentSession {
     this.team?.abort();
     this.images?.abort();
     this.media?.abort();
+    this.toolAccess?.abort?.();
     await this.query.interrupt();
   }
 
@@ -512,6 +513,7 @@ export class AgentSession {
     this.team?.abort();
     this.images?.abort();
     this.media?.abort();
+    this.toolAccess?.close?.();
     for (const requestId of [...this.pendingQuestions.keys()]) this.answerQuestion(requestId, null);
     for (const requestId of [...this.pendingPermissions.keys()]) this.answerPermission(requestId, false, 'The session was closed.');
     this.queue.close();
@@ -543,6 +545,9 @@ export class AgentSession {
   askPermission(toolName, input, { signal, toolUseID }, agent) {
     // The panel browser is the user's own view; its tools need no approval. Neither does handing a task to a
     // Multi AI member, or a coder's question to the Code planning AI: the member's own actions are asked here one by one.
+    // Desktop tools enforce their own per-chat native app approval and snapshot checks, even in full access mode.
+    // Do not ask again for every click after that grant. OS permission requests still use the normal approval card.
+    if (/^mcp__computer__computer_(status|apps|open|observe|click|press|type|key|scroll|release)$/.test(toolName)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
     if (toolName.startsWith('mcp__browser__') || toolName === 'mcp__multi__delegate' || toolName === 'mcp__planner__ask_code_planner' || toolName === 'mcp__tools__enable_tools') return Promise.resolve({ behavior: 'allow', updatedInput: input });
     const requestId = toolUseID || crypto.randomUUID();
     return new Promise((resolve) => {
@@ -554,8 +559,10 @@ export class AgentSession {
   }
 
   async #pump() {
+    // The time and steps of results held back for a tool continuation: the shown result is the whole task's.
+    let carried = { duration: 0, turns: 0 };
     try {
-      for await (const message of this.query) {
+      for await (let message of this.query) {
         if (message.type === 'system' && message.subtype === 'init') {
           this.sdkSessionId = message.session_id;
           this.tools = message.tools || [];
@@ -563,15 +570,23 @@ export class AgentSession {
         if (message.type === 'result' && !message.is_error) {
           const continuation = this.toolAccess?.continuation();
           if (continuation) {
+            carried = { duration: carried.duration + (message.duration_ms || 0), turns: carried.turns + (message.num_turns || 0) };
             this.queue.push({ type: 'user', message: { role: 'user', content: continuation }, parent_tool_use_id: null, session_id: this.sdkSessionId || '', loomEpoch: this.sendEpoch });
             continue;
           }
         }
+        if (message.type === 'result') {
+          if (carried.duration || carried.turns) message = { ...message, duration_ms: (message.duration_ms || 0) + carried.duration, num_turns: (message.num_turns || 0) + carried.turns };
+          carried = { duration: 0, turns: 0 };
+        }
+        if (message.type === 'result' || message.type === 'error') this.toolAccess?.endTurn?.();
         this.emit(message);
       }
       this.emit({ type: 'ended' });
     } catch (error) {
       this.emit({ type: 'error', message: error?.message || String(error) });
+    } finally {
+      this.toolAccess?.close?.();
     }
   }
 }

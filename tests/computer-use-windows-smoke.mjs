@@ -1,0 +1,71 @@
+// Real desktop integration check against a disposable test app, never user documents.
+import assert from 'node:assert/strict';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+if (process.platform !== 'win32') { console.log('Windows desktop smoke test requires Windows.'); process.exit(0); }
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const helper = process.argv[2] || path.join(root, 'build', 'computer-use', 'win32-x64', 'computer-use.exe');
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-desktop-smoke-'));
+const app = path.join(scratch, 'LoomComputerUseFixture.exe');
+let child;
+function call(input, error) {
+  const result = spawnSync(helper, [], { input: JSON.stringify(input), encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+  assert.equal(result.error, undefined, result.error?.message);
+  let output; try { output = JSON.parse(result.stdout.replace(/^\uFEFF/, '')); } catch { throw new Error(`Helper returned invalid JSON: ${result.stdout.slice(0, 160)}\n${result.stderr.slice(0, 500)}`); }
+  if (error) { assert.equal(result.status, 1); assert.match(output.error, error); }
+  else { assert.equal(result.status, 0, output.error || result.stderr); assert.equal(output.error, undefined); }
+  return output;
+}
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+try {
+  const status = call({ action: 'status' });
+  assert.equal(status.supported, true);
+  assert.equal(status.interactiveDesktop, true, 'Unlock the Windows desktop for this integration test.');
+  execFileSync(path.join(process.env.WINDIR, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    ['/nologo', '/target:winexe', '/platform:x64', `/out:${app}`, '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll', path.join(root, 'tests', 'native', 'computer-use-fixture.cs')], { stdio: 'inherit' });
+  child = spawn(app, [], { stdio: 'ignore', windowsHide: false });
+  let listed;
+  for (let i = 0; i < 30 && !listed; i++) { await pause(250); listed = call({ action: 'apps' }).apps.find(item => item.pid === child.pid); }
+  assert.ok(listed, 'Disposable test window was not discovered.');
+  const resolved = call({ action: 'resolve', bundleId: listed.appId });
+  assert.equal(resolved.pid, child.pid);
+  const opened = call({ action: 'open', bundleId: listed.appId, path: resolved.path });
+  const target = { bundleId: listed.appId, path: resolved.path, ...opened };
+  let state = call({ ...target, action: 'observe' });
+  assert.ok(state.image && state.elements.length, 'Window screenshot or UI Automation tree is missing.');
+  assert.equal(Buffer.from(state.image, 'base64').subarray(1, 4).toString(), 'PNG');
+  const act = (action, args = {}) => { state = call({ ...target, windowId: state.windowId, frame: state.frame, imageWidth: state.imageWidth, imageHeight: state.imageHeight, ...args, action }); assert.ok(state.image, state.message); return state; };
+  const element = name => { const found = state.elements.find(e => e.automationId === name); assert.ok(found, `Missing ${name}: ${JSON.stringify(state.elements.map(e => [e.title,e.automationId]))}`); return found; };
+  const click = name => { const e = element(name); return act('click', { x: (e.frame.x + e.frame.width / 2) * state.imageWidth / state.frame.width, y: (e.frame.y + e.frame.height / 2) * state.imageHeight / state.frame.height, button: 'left', count: 1 }); };
+  click('TestInput');
+  act('type', { text: 'Привіт 👋 Windows' });
+  assert.equal(element('TestInput').value.replace(/\r?\n$/, ''), 'Привіт 👋 Windows');
+  act('key', { keys: ['CTRL', 'A'] });
+  act('type', { text: 'Replaced by Computer Use' });
+  assert.equal(element('TestInput').value.replace(/\r?\n$/, ''), 'Replaced by Computer Use');
+  act('press', { element: element('Apply') });
+  assert.ok(state.elements.some(e => e.title === 'Applied 1'));
+  click('Apply');
+  assert.ok(state.elements.some(e => e.title === 'Applied 2'));
+  act('press', { element: element('TestToggle') });
+  assert.ok(state.elements.some(e => e.title === 'Toggle on'));
+  const panel = element('ScrollPanel');
+  const point = { x: (panel.frame.x + panel.frame.width - 40) * state.imageWidth / state.frame.width, y: (panel.frame.y + 100) * state.imageHeight / state.frame.height };
+  act('click', { ...point, button: 'left', count: 1 });
+  act('scroll', { ...point, deltaY: 480, deltaX: 0 });
+  assert.ok(state.elements.some(e => e.title === 'Wheel received'), 'Scroll was not delivered to the target.');
+  call({ ...target, action: 'click', windowId: state.windowId, frame: { ...state.frame, x: state.frame.x + 10 }, imageWidth: state.imageWidth, imageHeight: state.imageHeight, x: 50, y: 50 }, /moved|resized/);
+  call({ ...target, action: 'observe', launched: '0' }, /changed/);
+  call({ ...target, action: 'key', windowId: state.windowId, frame: state.frame, keys: ['ALT', 'TAB'] }, /outside this app grant/);
+  const forged = { ...element('Apply'), runtimeId: 'forged' };
+  call({ ...target, action: 'press', windowId: state.windowId, frame: state.frame, element: forged }, /element changed/);
+  fs.writeFileSync(path.join(root, 'windows-computer-use-smoke.png'), Buffer.from(state.image, 'base64'));
+  console.log(JSON.stringify({ ok: true, screenshot: true, uiAutomation: true, unicodeTyping: true, keyboardChord: true, mouseClick: true, invoke: true, toggle: true, scroll: true, changedWindowBlocked: true, changedProcessBlocked: true, systemKeysBlocked: true, staleElementBlocked: true }));
+} finally {
+  if (child?.pid) { child.kill(); await pause(300); }
+  fs.rmSync(scratch, { recursive: true, force: true });
+}

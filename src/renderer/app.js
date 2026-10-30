@@ -14,6 +14,7 @@
     draft: { folder: '', branch: '', git: null, mode: 'default', thinking: 'high', provider: '' },
     attachments: [],
     history: [],                            // saved chats of the recent folders
+    historyLoaded: false,                   // until then the chat list shows placeholder rows
     pinned: new Set(),                      // session ids pinned to the top
     unread: new Set(),                      // saved chats marked unread
   };
@@ -54,6 +55,7 @@
     if (time) session.lastActivity = time;
     if (resume) await loadHistoryInto(session, session.sdkId);
     activate(session.id);
+    if (resume) refreshContext(session);    // the chat's last saved context, until its next answer
     return session;
   }
 
@@ -240,6 +242,7 @@
   // folder first) with all of its chats, those in Recent too, so a folder whose chats are all recent
   // still has its section. Then Archived. Chats in every section are newest first, by their last message.
   function renderChatList() {
+    if (!state.historyLoaded) return;                // the placeholder rows stay until the saved chats are read
     const pinned = [];
     const recent = [];
     const archived = [];
@@ -1072,8 +1075,13 @@
     const { settings } = await window.desk.getSettings();
     state.settings.folderAdded = settings.folderAdded;
     state.settings.recentFolders = settings.recentFolders;
-    state.history = await window.desk.listAllChats();
-    renderChatList();
+    try {
+      state.history = await window.desk.listAllChats();
+    } finally {
+      state.historyLoaded = true;
+      $('chat-list').removeAttribute('aria-busy');
+      renderChatList();
+    }
   }
 
   // Attached files reach the model as an "Attached:" list of paths after the text (AgentSession.send);
@@ -1166,7 +1174,6 @@
     session.replaying = false;
     // A reopened chat shows the skills it used pinned again, unless its composer already has a draft.
     if (session.sentSkills?.size && !attachmentDrafts.has(draftKey(session))) attachmentDrafts.set(draftKey(session), [...session.sentSkills.values()]);
-    session.view.append(el('div', 'divider', 'Resumed'));
     syncTasks(session, sdkSessionId);
   }
 
@@ -1507,9 +1514,12 @@
   // Claude Code reports its background tasks to the model as a user message of <task-notification> blocks: shown
   // as a status line each, the details folded, instead of a bubble of raw tags.
   const TASK_NOTE = /<task-notification>([\s\S]*?)<\/task-notification>/g;
+  const XML_ENTITIES = { lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'", amp: '&' };
+  const unescapeXml = (text) => text.replace(/&(lt|gt|quot|apos|#39|amp);/g, (_, name) => XML_ENTITIES[name]);
   function taskNotifications(text) {
     const notes = [...(text || '').matchAll(TASK_NOTE)].map(([, body]) => {
-      const tag = (name) => (new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(body)?.[1] || '').trim();
+      // The values come XML-escaped ("cd a &amp;&amp; npm …"); they are escaped again when shown.
+      const tag = (name) => unescapeXml((new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(body)?.[1] || '').trim());
       return { id: tag('task-id'), status: tag('status'), summary: tag('summary'), note: tag('note'), output: tag('output-file') };
     });
     return notes.length ? { notes, rest: text.replace(TASK_NOTE, '').trim() } : null;
@@ -1641,6 +1651,50 @@
     return group;
   }
 
+  // Thoughts and tool rows that follow each other with no answer text between them fold under one "N steps" row,
+  // the last step's line after it. The rows stay where they are in the answer; folded ones are only hidden, so
+  // what lands after a row (images, a question) breaks the run and stays in view.
+  const isStep = (node) => node.classList.contains('thinking') || (node.classList.contains('tool') && !(node.classList.contains('task-tool') && !node.classList.contains('failed')));
+  const isQuietStep = (node) => node.classList.contains('task-tool') && !node.classList.contains('failed');
+  function groupSteps(group) {
+    if (!group) return;
+    let run = [];
+    let toggle = null;
+    const flush = () => {
+      if (run.length < 2) {
+        toggle?.remove();
+        for (const node of run) node.classList.remove('step-folded');
+      } else {
+        if (!toggle) {
+          toggle = el('button', 'steps-toggle');
+          toggle.type = 'button';
+          toggle.onclick = (event) => {
+            const button = event.currentTarget;
+            button.classList.toggle('open');
+            groupSteps(button.parentElement);
+          };
+        }
+        if (run[0].previousElementSibling !== toggle) run[0].before(toggle);
+        const open = toggle.classList.contains('open');
+        for (const node of run) node.classList.toggle('step-folded', !open);
+        const last = run.at(-1).querySelector(':scope > summary')?.textContent.trim() || '';
+        toggle.replaceChildren(el('span', 'steps-count', `${run.length} steps`), el('span', 'steps-last', escapeHtml(last)));
+        toggle.setAttribute('aria-expanded', String(open));
+      }
+      run = [];
+      toggle = null;
+    };
+    for (const node of [...group.children]) {
+      if (node.classList.contains('steps-toggle')) {
+        flush();
+        toggle = node;
+      } else if (isStep(node)) run.push(node);
+      else if (!isQuietStep(node)) flush();
+    }
+    flush();
+  }
+  const regroupAround = (node) => groupSteps(node?.closest('.msg.assistant'));
+
   function thinkingBlock(session) {
     const details = el('details', 'thinking');
     details.open = true;
@@ -1648,6 +1702,7 @@
     const body = el('div', 'thinking-body');
     details.append(summary, body);
     assistantGroup(session).append(details);
+    regroupAround(details);
     return { kind: 'thinking', node: details, body, summary, text: '' };
   }
 
@@ -1661,6 +1716,7 @@
     block.node.open = false;
     const words = block.text.trim().split(/\s+/).filter(Boolean).length;
     block.summary.textContent = `Thought · ${words} words`;
+    regroupAround(block.node);
   }
 
   // Paths inside the session folder are shown relative to it.
@@ -1715,6 +1771,7 @@
     if (dimensions && Number(dimensions[1]) > 0 && Number(dimensions[2]) > 0) pending.style.aspectRatio = `${dimensions[1]} / ${dimensions[2]}`;
     card.imagePending = pending;
     card.after(pending);
+    regroupAround(card);
   }
   function clearImageGeneration(card) {
     card.imagePending?.remove();
@@ -1733,6 +1790,7 @@
     );
     card.dataset.tool = block.name;
     assistantGroup(session).append(card);
+    regroupAround(card);
     session.tools.set(block.id, card);
     if (IMAGE_GENERATION_TOOL.test(block.name)) imageGenerationPending(session, card, block.input);
     // The files this answer changes, for the summary under it (closeTurn); a failed edit is taken out again.
@@ -1885,6 +1943,7 @@
       for (const file of files) strip.append(await mediaPlayer(session, file, true));
     });
     card.after(fold);
+    regroupAround(card);
   }
 
   // generate_image and edit_image list the saved files as "- assets/img/hero.png (1024x1024, 2650 KB)": they are shown
@@ -1897,6 +1956,7 @@
     // Keep the animation until a preview is available, then replace it in the same spot.
     if (card.imagePending) card.imagePending.after(strip);
     else card.after(strip);
+    regroupAround(card);
     for (const file of files) {
       const preview = await window.desk.files.preview(session.cwd, file).catch(() => null);
       if (preview?.kind !== 'image') continue;
@@ -2074,6 +2134,7 @@
     card.append(actions);
     if (anchor) anchor.after(card); else assistantGroup(session).append(card);
     card.before(...card.galleries);
+    regroupAround(card);
     showProjectImages(session, card);
     for (const gallery of card.galleries) showProjectImages(session, gallery);
     session.questions.set(id, card);
@@ -2331,6 +2392,7 @@
     };
     box.append(always, run);
     anchor.after(box);
+    regroupAround(box);
     if (session.id === state.activeId) scrollToEnd();
   }
 
@@ -3007,6 +3069,10 @@
           if (session.status === 'starting') setStatus(session, 'running');
           updateHeader();
           refreshContext(session);
+        } else if (event.subtype === 'task_notification' && !event.skip_transcript) {
+          // A background task ended: its line shows now, as in the chat file (a <task-notification> message) after a reopen.
+          addTaskNotices(session, { notes: [{ id: event.task_id, status: event.status, summary: event.summary, output: event.output_file }], rest: '' });
+          if (session.id === state.activeId) scrollToEnd();
         } else if (event.subtype === 'api_retry') {
           clearPending(session);
           showRetry(session, event);
@@ -3472,11 +3538,16 @@
     const alreadySent = (session) => (item) => item.kind === 'skill' && session?.sentSkills?.has(item.id);
     if (!text && !state.attachments.filter((item) => !alreadySent(active())(item)).length) return;
     const typedIn = shownDraftKey ?? draftKey();      // a new session changes the key below
+    // Taken before startSession: activating the new chat shows its own (empty) attachment draft.
+    const attached = state.attachments;
     let session = active();
     if (session?.status === 'compressing') return showToast('This chat is still being compressed.');
-    if (!session || session.status === 'ended' || session.status === 'error') session = await startSession();
+    if (!session || session.status === 'ended' || session.status === 'error') {
+      session = await startSession();
+      if (session) chooseDraftProvider('');           // the next new chat starts with the default AI again
+    }
     if (!session) return;
-    const attachments = state.attachments.filter((item) => !alreadySent(session)(item));
+    const attachments = attached.filter((item) => !alreadySent(session)(item));
     input.value = '';
     setDraft(typedIn, '');
     setDraft(draftKey(session), '');
@@ -3565,7 +3636,7 @@
     window.desk.saveThinking(level);
   };
   $('new-session').onclick = () => {
-    state.draft.provider = state.settings.activeProvider;
+    state.draft.provider = chosenDraftProvider() || state.settings.activeProvider;
     activate(null);
   };
 
@@ -3575,6 +3646,25 @@
   const providerName = (id) => (id?.startsWith(MULTI)
     ? (state.settings.multis || []).find((m) => MULTI + m.id === id)?.name
     : state.settings.providers.find((p) => p.id === id)?.name) || '';
+  // Where an AI answers from, for its line in Settings and the AI menu: a ChatGPT or Claude account, Anthropic's API
+  // with a key, or the server's address.
+  const aiSource = (p) => (p.format === 'codex' ? 'Codex · ChatGPT account'
+    : p.baseUrl ? p.baseUrl.replace(/^https?:\/\//, '')
+      : p.format === 'openai' ? 'No address'
+        : p.apiKey ? 'Anthropic API' : 'Claude Code · Claude account');
+  // An AI marked "Only in Multi AI" (image, video, audio) is not offered as a chat's own AI.
+  const canChat = (id) => !!providerName(id) && !state.settings.providers.find((p) => p.id === id)?.multiOnly;
+  // The AI picked on the new-chat screen stays with its draft (like the typed text) until the chat starts.
+  const chosenDraftProvider = () => {
+    const id = localStorage.getItem('draftProvider');
+    return id && canChat(id) ? id : '';
+  };
+  const chooseDraftProvider = (id) => {
+    try {
+      if (id) localStorage.setItem('draftProvider', id);
+      else localStorage.removeItem('draftProvider');
+    } catch { /* not kept */ }
+  };
 
   // No AI that can answer: none has an address or a key, and Claude Code is not signed in (an AI with neither uses
   // that account). The AI menu gives way to Set AI, which opens Settings → AI. state.claudeSignedIn is null until asked;
@@ -3601,11 +3691,12 @@
     const select = $('ai-select');
     const session = active();
     const current = session?.provider || state.draft.provider;
-    select.replaceChildren(...state.settings.providers.map((p) => {
+    // A chat that already runs with a Multi AI only model still shows it, so the menu names the chat's AI.
+    select.replaceChildren(...state.settings.providers.filter((p) => !p.multiOnly || p.id === session?.provider).map((p) => {
       const option = el('option');
       option.value = p.id;
       option.textContent = p.name;
-      option.title = [p.format === 'codex' ? 'Codex · ChatGPT account' : p.baseUrl || 'No address', p.model].filter(Boolean).join(' · ');
+      option.title = [aiSource(p), p.model].filter(Boolean).join(' · ');
       return option;
     }));
     const multis = state.settings.providers.length > 1 ? state.settings.multis || [] : [];
@@ -3624,6 +3715,7 @@
     }
     select.value = current;
     if (select.value !== current) select.value = state.settings.activeProvider;
+    if (!session && select.value !== current) state.draft.provider = select.value;
     select.disabled = !!session && (session.status === 'running' || session.status === 'waiting' || session.status === 'compressing');
     select.parentElement.title = select.disabled ? 'Wait for the answer to finish to change the AI' : 'Which AI answers in this chat';
     refreshUsage();
@@ -3666,6 +3758,7 @@
     // Only this chat changes AI (or the next new chat); the default is set in Settings → AI.
     if (!session || session.status === 'ended' || session.status === 'error') {
       state.draft.provider = provider;
+      if (!session) chooseDraftProvider(provider);
       refreshUsage();
       return;
     }
@@ -3728,7 +3821,12 @@
     if (name === 'multi') renderMultiList();
     if (name === 'plugins') renderPlugins();
     if (name === 'licenses') renderLicenses();
-    if (name === 'usage') refreshUsage().then(renderUsageTab);
+    // What is already known shows at once; reading the plans again (Claude Code's /usage) can take many seconds,
+    // and refreshUsage redraws the tab when it is done.
+    if (name === 'usage') {
+      renderUsageTab();
+      refreshUsage();
+    }
   }
 
   // ---------------------------------------------------------------- Licenses (Settings → Licenses)
@@ -3936,6 +4034,7 @@
     card.dataset.id = provider.id || '';
     card.innerHTML = `
       <div class="ai-summary">
+        <span class="ai-drag" title="Drag to reorder" aria-hidden="true"></span>
         <div class="ai-summary-text">
           <span class="ai-summary-name"></span>
           <span class="ai-summary-detail"></span>
@@ -3994,6 +4093,9 @@
           <p class="hint">Usage limit: the tokens all chats with this AI may spend per period, like a plan's session or weekly limit. The period starts with the first request; at the limit Model Loom stops the chats until it resets. See it at the ring by the chat box and in Settings → Usage.</p>
         </div>
       </div>
+      <label class="check ai-multi-only"><input type="checkbox" name="multiOnly"> Only in Multi AI
+        <span class="hint">For image, video or audio models that cannot work on their own: the AI is hidden from the chat's AI menu and works only as a member of a Multi AI.</span>
+      </label>
       <p class="error" data-role="error" hidden></p>
       </div>
       <div class="ai-card-actions">
@@ -4059,6 +4161,7 @@
         for (const name of ['baseUrl', 'apiKey']) card.elements[name].closest('label').hidden = true;
       }
       card.elements.format.value = ['openai', 'codex'].includes(provider.format) ? provider.format : 'anthropic';
+      card.elements.multiOnly.checked = !!provider.multiOnly;
       card.elements.limitsOn.checked = !!provider.limits;
       for (const name of LIMITS) card.elements[name].value = provider.limits?.[name] || '';
       card.elements.usagePer.value = provider.limits?.usagePer || '';
@@ -4079,22 +4182,24 @@
       requestAnimationFrame(() => card.elements.maxOutput.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
     };
     card.querySelector('.ai-summary-name').textContent = provider.name || '';
-    card.querySelector('.ai-summary-detail').textContent = [(provider.format === 'codex' ? 'Codex · ChatGPT account' : provider.baseUrl || 'No address').replace(/^https?:\/\//, ''), provider.model, provider.format === 'openai' && 'OpenAI API', provider.apiKey && 'key ✓', provider.instructions && 'instructions ✓', provider.limits && 'limits ✓'].filter(Boolean).join(' · ');
+    card.querySelector('.ai-summary-detail').textContent = [aiSource(provider), provider.model, provider.format === 'openai' && 'OpenAI API', provider.apiKey && 'key ✓', provider.instructions && 'instructions ✓', provider.limits && 'limits ✓', provider.multiOnly && 'Multi AI only'].filter(Boolean).join(' · ');
     const isDefault = !!provider.id && provider.id === state.settings.activeProvider;
     card.querySelector('[data-role="active-summary"]').hidden = !isDefault;
     const makeDefault = card.querySelector('[data-role="make-default"]');
-    makeDefault.hidden = !provider.id || isDefault;
+    makeDefault.hidden = !provider.id || isDefault || !!provider.multiOnly;
     makeDefault.onclick = async () => {
       const result = await window.desk.selectProvider(provider.id);
       if (result.error) return showToast(result.error);
       state.settings = result.settings;
       if (!active()) state.draft.provider = provider.id;
+      chooseDraftProvider('');
       showServer();
       renderAiList();
       renderMultiList();
       renderAiSelect();
     };
     card.classList.toggle('collapsed', !editor);
+    dragHandle(card, !editor && !!provider.id);
     card.querySelector('[data-role="edit"]').onclick = () => openAiEditor(provider);
     const cancel = card.querySelector('[data-role="cancel"]');
     if (cancel) cancel.onclick = () => $('ai-editor').close();
@@ -4111,6 +4216,7 @@
       const values = Object.fromEntries(['name', 'model', 'baseUrl', 'apiKey', 'instructions', 'format'].map((name) => [name, card.elements[name].value.trim()]));
       // Limits off, or all fields empty: No limit. Limits without a form field (compactPercent) survive the save;
       // form values win, and an emptied field drops the old value.
+      values.multiOnly = card.elements.multiOnly.checked;
       values.limits = card.elements.limitsOn.checked
         ? { ...(provider.limits || {}), ...Object.fromEntries(LIMITS.map((name) => [name, card.elements[name].value.trim()])) }
         : null;
@@ -4126,11 +4232,11 @@
       // chats start with it: the first AI added shows in the menu under the chat box, picked.
       const current = state.settings.providers.find((p) => p.id === state.settings.activeProvider);
       const answers = (p) => !!(p?.baseUrl || p?.apiKey);
-      if (!provider.id && result.id && answers(values) && (!current || current.id === result.id || (!answers(current) && state.claudeSignedIn === false))) {
+      if (!provider.id && result.id && answers(values) && !values.multiOnly && (!current || current.id === result.id || (!answers(current) && state.claudeSignedIn === false))) {
         if (current?.id !== result.id) state.settings = (await window.desk.selectProvider(result.id))?.settings || state.settings;
         state.draft.provider = result.id;
       }
-      if (!providerName(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
+      if (!canChat(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
       if (editor) $('ai-editor').close();
       showServer();
       renderAiList();
@@ -4145,7 +4251,7 @@
       if (result.error) return fail(result.error);
       state.settings = result.settings;
       if (editor) $('ai-editor').close();
-      if (!providerName(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
+      if (!canChat(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
       showServer();
       renderAiList();
       renderMultiList();
@@ -4182,6 +4288,55 @@
   });
   $('ai-editor').addEventListener('close', () => $('ai-editor-body').replaceChildren());
 
+  // A card moves only when held by its handle, so its text can still be selected and copied.
+  function dragHandle(card, on) {
+    const handle = card.querySelector('.ai-drag');
+    handle.hidden = !on;
+    if (!on) return;
+    handle.addEventListener('pointerdown', () => { card.draggable = true; });
+    const off = () => { card.draggable = false; };
+    handle.addEventListener('pointerup', off);
+    card.addEventListener('dragend', off);
+  }
+
+  // The saved AIs and Multi AIs are put in order by dragging their rows; the chat's AI menu follows that order.
+  function sortable(list, save) {
+    let dragged = null;
+    let before = '';
+    const order = () => [...list.children].map((card) => card.dataset.id).filter(Boolean);
+    list.addEventListener('dragstart', (event) => {
+      const card = event.target.closest?.('.ai-card');
+      if (!card?.draggable || card.parentElement !== list) return;
+      dragged = card;
+      before = order().join();
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', card.dataset.id);
+      requestAnimationFrame(() => card.classList.add('dragging'));   // the drag image is taken before the dimming
+    });
+    list.addEventListener('dragover', (event) => {
+      if (!dragged) return;
+      event.preventDefault();
+      const over = event.target.closest?.('.ai-card');
+      if (!over || over === dragged || over.parentElement !== list || !over.dataset.id) return;
+      const box = over.getBoundingClientRect();
+      if (event.clientY > box.top + box.height / 2) over.after(dragged); else over.before(dragged);
+    });
+    list.addEventListener('drop', (event) => { if (dragged) event.preventDefault(); });
+    list.addEventListener('dragend', async () => {
+      if (!dragged) return;
+      dragged.classList.remove('dragging');
+      dragged = null;
+      const ids = order();
+      if (ids.join() === before) return;
+      const result = await save(ids);
+      if (result?.error) return showToast(result.error, { kind: 'warning' });
+      state.settings = result.settings;
+      renderAiSelect();
+    });
+  }
+  sortable($('ai-list'), (ids) => window.desk.orderProviders(ids));
+  sortable($('multi-list'), (ids) => window.desk.orderMultis(ids));
+
   function renderAiList() {
     $('ai-list').replaceChildren(...state.settings.providers.map((p) => aiCard(p)));
     updateMultiTab();
@@ -4205,7 +4360,7 @@
   function syncCodexProviders(result) {
     if (!result.settings) return;
     state.settings = result.settings;
-    if (!providerName(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
+    if (!canChat(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
     showServer();
     renderAiList();
     renderMultiList();
@@ -4339,7 +4494,7 @@
   function signedOut(result = {}) {
     state.claudeSignedIn = false;
     if (result.settings) state.settings = result.settings;
-    if (!providerName(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
+    if (!canChat(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
     $('claude-account').hidden = true;
     $('claude-models').hidden = true;
     if ($('settings-dialog').open) renderAiList();
@@ -4394,7 +4549,7 @@
       state.settings = result.settings;
     }
     // The first AI of an empty list is the default; new chats start with it.
-    if (!providerName(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
+    if (!canChat(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
     $('claude-models').hidden = true;
     renderAiList();
     renderAiSelect();
@@ -4425,6 +4580,7 @@
     const card = el('form', 'ai-card');
     card.innerHTML = `
       <div class="ai-summary">
+        <span class="ai-drag" title="Drag to reorder" aria-hidden="true"></span>
         <div class="ai-summary-text">
           <span class="ai-summary-name"></span>
           <span class="ai-summary-detail"></span>
@@ -4459,6 +4615,7 @@
       if (result.error) return showToast(result.error);
       state.settings = result.settings;
       if (!active()) state.draft.provider = MULTI + multi.id;
+      chooseDraftProvider('');
       showServer();
       renderAiList();
       renderMultiList();
@@ -4567,7 +4724,7 @@
       thinking.onchange = update;
       // One lead, one code planner: Planning or Code planning ticked here leaves the AI that had it, with a notice.
       const single = {};
-      for (const id of ['planning', 'code-planning']) {
+      for (const id of ['planning', 'code-planning', 'model3d-planning']) {
         const box = checks.find((check) => check.value === id);
         if (!box) continue;
         single[id] = box;
@@ -4626,6 +4783,8 @@
       .map((m) => `${providerName(m.provider)}: ${[...m.roles.map(roleLabel), ...(m.custom ? ['Custom'] : []), ...(m.rules?.length ? [`${m.rules.length} ${m.rules.length === 1 ? 'rule' : 'rules'}`] : [])].join(', ')}`).join(' · ');
     const expand = (open) => card.classList.toggle('collapsed', !open);
     expand(editor);
+    card.dataset.id = multi.id || '';
+    dragHandle(card, !editor && !!multi.id);
     card.querySelector('[data-role="edit"]').onclick = () => openMultiEditor(multi);
     const error = card.querySelector('[data-role="error"]');
     const fail = (text) => {
@@ -4651,7 +4810,7 @@
       const result = await window.desk.removeMulti(multi.id);
       if (result.error) return fail(result.error);
       state.settings = result.settings;
-      if (!providerName(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
+      if (!canChat(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
       done();
       showServer();
       renderAiList();
@@ -5043,7 +5202,7 @@
     state.unread = new Set(settings.unread || []);
     state.draft.mode = settings.permissionMode || 'default';
     state.draft.thinking = settings.thinking || 'high';
-    state.draft.provider = settings.activeProvider;
+    state.draft.provider = chosenDraftProvider() || settings.activeProvider;
     showServer();
     updateMultiTab();
     if (settings.lastFolder) await setDraftFolder(settings.lastFolder);

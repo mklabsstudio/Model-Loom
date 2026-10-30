@@ -138,7 +138,6 @@
       // chat
       'Thinking…': 'Думаю…',
       'Connecting to the model…': "Підключаюся до моделі…",
-      'Resumed': 'Продовжено',
       'Sent': 'Надіслано',
       'Sent while working · picked up at the next step': 'Надіслано під час роботи · буде враховано на наступному кроці',
       'Copy': 'Копіювати',
@@ -468,6 +467,9 @@
       "Free model requests today": "Безкоштовні запити сьогодні",
       "free tier": "безкоштовний рівень",
       "Set from the API side": "Встановлювати зі сторони API",
+      "Only in Multi AI": "Тільки в Multi AI",
+      "For image, video or audio models that cannot work on their own: the AI is hidden from the chat's AI menu and works only as a member of a Multi AI.": "Для моделей зображень, відео чи аудіо, які не працюють самостійно: AI не показується в меню AI чату і працює лише в складі Multi AI.",
+      "This AI works only in a Multi AI.": "Цей AI працює лише в складі Multi AI.",
       "Model Loom reads the limits the provider reports for this AI and shows them at the ring by the chat box and in Settings → Usage. Works only with some providers.": "Model Loom читає ліміти, які повідомляє провайдер для цього AI, і показує їх біля кільця поруч із полем вводу та в Налаштування → Використання. Працює не з усіма провайдерами.",
       "Check": "Перевірити",
       "This provider does not report its limits": "Цей провайдер не повідомляє своїх лімітів",

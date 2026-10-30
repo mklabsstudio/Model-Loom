@@ -62,6 +62,14 @@ async function exercise({project, outside}) {
   await Promise.all([chat.openInFiles(outside+'/a b_file.txt'),chat.openInFiles(outside+'/second.txt')]);
   check(document.querySelector('#files-list li.selected')?.dataset.path==='second.txt','Old list overwrote selection');
   await until(()=>document.querySelector('#files-preview pre')?.textContent==='Second file contents', 'second file');
+  const coded = document.createElement('div');
+  coded.className = 'bubble-text';
+  coded.innerHTML = renderMarkdown('Built: ' + String.fromCharCode(96) + outside + '/a b_file.txt' + String.fromCharCode(96));
+  document.getElementById('messages').append(coded);
+  const codeLink = coded.querySelector('a.md-file-link code');
+  check(codeLink, 'Path written as code did not become a hyperlink');
+  codeLink.click();
+  await until(()=>document.querySelector('#files-list li.selected')?.dataset.path==='a b_file.txt' && document.querySelector('#files-preview pre')?.textContent==='First file contents', 'path written as code');
   return {ok:true, hyperlink:true, externalPath:true, selection:true, contextMenu:true, installedEditors:true, bundle:true, lastClickWins:true};
 }
 (async () => {
