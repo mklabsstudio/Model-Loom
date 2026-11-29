@@ -7,7 +7,9 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { killProcessTree } from './process-tree.js';
 import { skillMeta } from './plugins.js';
+import { compactToolResult } from './context-budget.js';
 
 const object = properties => ({ type: 'object', properties, additionalProperties: false });
 const string = { type: 'string' };
@@ -91,6 +93,9 @@ export class CodexTools {
       ...(skills.length ? ['', 'Available skills:', ...skills.map(skill => `- ${skill.slash}: ${skill.description.replace(/\s+/g, ' ').slice(0, 250)}`)] : [])].join('\n');
   }
   async call(name, input, signal) {
+    return compactToolResult(name, await this.execute(name, input, signal));
+  }
+  async execute(name, input, signal) {
     const tool = this.tools.get(name);
     if (tool) return tool.client.callTool({ name: tool.name, arguments: input }, undefined, { timeout: 2 * 60 * 60_000, signal });
     if (!builtinSchemas[name] || (this.options.tools && !this.options.tools.includes(name))) throw new Error(`Tool ${name} is unavailable for this role.`);
@@ -136,11 +141,7 @@ export class CodexTools {
     if (name === 'Bash') return new Promise(resolve => {
       const shell = process.platform === 'win32' ? process.env.ComSpec || 'cmd.exe' : process.env.SHELL || '/bin/sh';
       let child;
-      const stopTree = () => {
-        if (!child?.pid) return;
-        if (process.platform === 'win32') execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
-        else { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already exited */ } }
-      };
+      const stopTree = () => killProcessTree(child);
       child = execFile(shell, process.platform === 'win32' ? ['/d', '/s', '/c', input.command] : ['-lc', input.command], { cwd, env: this.options.env, signal, detached: process.platform !== 'win32', timeout: Math.min(input.timeout || 120_000, 600_000), maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
         if (error?.killed || signal?.aborted) stopTree();
         signal?.removeEventListener('abort', stopTree);

@@ -76,6 +76,72 @@ test('actions consume the latest snapshot, enforce image bounds and cannot overr
   assert.equal(f.calls.filter(c => c.action === 'click').length, 1);
 });
 
+test('drag, hover, adjust and click options reach the helper only with valid, in-window arguments', async t => {
+  const slider = { id: '0/3', role: 'AXSlider', title: 'Volume', description: '', value: 5, min: 0, max: 10, actions: ['AXIncrement', 'AXDecrement'] };
+  const f = fixture(t, { run: async request => request.action === 'observe' || request.action === 'click' || request.action === 'drag' || request.action === 'adjust' || request.action === 'move'
+    ? { ...observation(), elements: [...observation().elements, slider] } : undefined });
+  let state = await opened(f.session);
+  const act = async (name, args) => { state = json(await f.session.call(name, { ...state, ...args })); };
+  const reject = async (name, args, pattern) => { await assert.rejects(f.session.call(name, { ...state, ...args }), pattern); state = json(await f.session.call('observe', { targetId: state.targetId })); };
+  await act('drag', { x: 10, y: 20, toX: 300, toY: 40, via: [{ x: 100, y: 100 }], modifiers: ['SHIFT'] });
+  const drag = f.calls.find(c => c.action === 'drag');
+  assert.deepEqual([drag.x, drag.y, drag.toX, drag.toY, drag.via, drag.modifiers], [10, 20, 300, 40, [{ x: 100, y: 100 }], ['SHIFT']]);
+  await reject('drag', { x: 10, y: 20, toX: 800, toY: 40 }, /inside the observed window/);
+  await reject('drag', { x: 10, y: 20, toX: 30, toY: 40, via: [{ x: -1, y: 5 }] }, /inside the observed window/);
+  await reject('drag', { x: 900, y: 20, toX: 30, toY: 40 }, /outside/);
+  await act('click', { x: 5, y: 5, button: 'middle', count: 3, modifiers: ['CMD', 'ALT'] });
+  const click = f.calls.findLast(c => c.action === 'click');
+  assert.deepEqual([click.button, click.count, click.modifiers], ['middle', 3, ['CMD', 'ALT']]);
+  await reject('click', { x: 5, y: 5, count: 4 }, /click count/);
+  await reject('click', { x: 5, y: 5, modifiers: ['FN'] }, /Modifiers/);
+  await act('move', { x: 50, y: 60 });
+  assert.equal(f.calls.findLast(c => c.action === 'move').x, 50);
+  await act('adjust', { elementId: '0/3', step: 'increment', count: 3 });
+  const adjust = f.calls.findLast(c => c.action === 'adjust');
+  assert.deepEqual([adjust.element.id, adjust.step, adjust.count], ['0/3', 'increment', 3]);
+  await act('adjust', { elementId: '0/3', value: 7.5 });
+  assert.equal(f.calls.findLast(c => c.action === 'adjust').value, 7.5);
+  await reject('adjust', { elementId: '0/2', step: 'increment' }, /adjustable/);
+  await reject('adjust', { elementId: '0/3' }, /either step/);
+  await reject('adjust', { elementId: '0/3', step: 'increment', value: 3 }, /either step/);
+  assert.equal(f.calls.filter(c => ['drag', 'click', 'adjust', 'move'].includes(c.action)).length, 5);
+});
+
+test('a batch checks every step first, observes only after the last step and reports where it stopped', async t => {
+  let failOn = 0;
+  const f = fixture(t, { run: async request => {
+    if (request.action === 'key' && failOn === 1) throw new Error('Focus changed');
+    if (['click', 'type', 'key'].includes(request.action) && request.observe === false) return { actionCompleted: true };
+  } });
+  let state = await opened(f.session);
+  const result = await f.session.call('batch', { ...state, actions: [{ action: 'click', x: 10, y: 10 }, { action: 'type', text: 'hello' }, { action: 'key', keys: ['ENTER'] }] });
+  const steps = f.calls.filter(c => ['click', 'type', 'key'].includes(c.action));
+  assert.deepEqual(steps.map(c => [c.action, c.observe]), [['click', false], ['type', false], ['key', true]]);
+  assert.equal(steps[1].text, 'hello');
+  state = json(result);
+  assert.equal(state.completedSteps, 3);
+  assert.equal(result.content[1].type, 'image');
+  // One invalid step: nothing is sent, and the snapshot is spent.
+  await assert.rejects(f.session.call('batch', { ...state, actions: [{ action: 'click', x: 10, y: 10 }, { action: 'click', x: 5000, y: 10 }] }), /Step 2 \(click\).*No input was sent/);
+  assert.equal(f.calls.filter(c => c.action === 'click').length, 1);
+  state = json(await f.session.call('observe', { targetId: state.targetId }));
+  await assert.rejects(f.session.call('batch', { ...state, actions: [{ action: 'release' }] }), /action must be one of/);
+  state = json(await f.session.call('observe', { targetId: state.targetId }));
+  failOn = 1;
+  await assert.rejects(f.session.call('batch', { ...state, actions: [{ action: 'click', x: 10, y: 10 }, { action: 'key', keys: ['ENTER'] }, { action: 'type', text: 'never' }] }), /Step 2 \(key\) failed after 1 completed step: Focus changed/);
+  assert.ok(!f.calls.some(c => c.text === 'never'));
+  await assert.rejects(f.session.call('click', { ...state, x: 1, y: 1 }), /Stale/);
+});
+
+test('Windows refuses CMD as a held modifier before any input', async t => {
+  const appId = 'win32:100:638123400000000000';
+  const f = fixture(t, { platform: 'win32', run: async request => request.action === 'resolve' ? { ...app, bundleId: appId, path: 'C:\\Tools\\Editor.exe' } : undefined });
+  const { targetId } = json(await f.session.call('open', { appId }));
+  const state = json(await f.session.call('observe', { targetId }));
+  await assert.rejects(f.session.call('click', { ...state, x: 5, y: 5, modifiers: ['CMD'] }), /CTRL on Windows/);
+  assert.equal(f.calls.filter(c => c.action === 'click').length, 0);
+});
+
 test('Accessibility presses use observed elements; an uncertain action is not replayable', async t => {
   let fail = false;
   const f = fixture(t, { run: async request => { if (request.action === 'press' && fail) throw new Error('Focus changed'); } });

@@ -1,8 +1,8 @@
 {
- "generated": "2026-10-30",
+ "generated": "2026-11-29",
  "app": {
   "name": "Model Loom",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT"
  },
  "electron": {
@@ -12,7 +12,7 @@
  "packages": [
   {
    "name": "@anthropic-ai/claude-agent-sdk",
-   "version": "0.3.308",
+   "version": "0.3.330",
    "license": "Proprietary (Anthropic)",
    "proprietary": true,
    "homepage": "https://github.com/anthropics/claude-agent-sdk-typescript",
@@ -21,7 +21,7 @@
   },
   {
    "name": "@anthropic-ai/claude-agent-sdk-darwin-arm64",
-   "version": "0.3.308",
+   "version": "0.3.330",
    "license": "Proprietary (Anthropic)",
    "proprietary": true,
    "homepage": "",
@@ -30,7 +30,7 @@
   },
   {
    "name": "@anthropic-ai/claude-agent-sdk-win32-x64",
-   "version": "0.3.308",
+   "version": "0.3.330",
    "license": "Proprietary (Anthropic)",
    "proprietary": true,
    "homepage": "",
@@ -75,7 +75,7 @@
   },
   {
    "name": "@openai/codex",
-   "version": "0.165.0",
+   "version": "0.170.0",
    "license": "Apache-2.0",
    "proprietary": false,
    "homepage": "https://github.com/openai/codex",
@@ -84,7 +84,7 @@
   },
   {
    "name": "@openai/codex",
-   "version": "0.165.0-darwin-arm64",
+   "version": "0.170.0-darwin-arm64",
    "license": "Apache-2.0",
    "proprietary": false,
    "homepage": "https://github.com/openai/codex",
@@ -93,7 +93,7 @@
   },
   {
    "name": "@openai/codex",
-   "version": "0.165.0-win32-x64",
+   "version": "0.170.0-win32-x64",
    "license": "Apache-2.0",
    "proprietary": false,
    "homepage": "https://github.com/openai/codex",

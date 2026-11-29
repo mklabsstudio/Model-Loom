@@ -20,13 +20,14 @@
       <button id="chat-forward" class="icon-button nav-arrow" type="button" title="Next chat" aria-label="Next chat" disabled><svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><path d="m8 4.5 5.5 5.5L8 15.5"/></svg></button>
     </nav>
     <div class="title-block">
-      <button id="title-switch" class="title-switch" type="button" title="Switch chat" aria-haspopup="dialog" aria-controls="search-dialog">
-        <span id="chat-title" class="chat-title">Model Loom</span>
-        <svg viewBox="0 0 20 20" class="ico title-chevron" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
-      </button>
+      <div id="title-switch" class="title-switch">
+        <span id="chat-title" class="chat-title" role="button" tabindex="0">Model Loom</span>
+        <button id="title-menu" class="title-menu" type="button" title="Chat actions" aria-label="Chat actions" aria-haspopup="menu"><svg viewBox="0 0 20 20" class="ico title-chevron" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>
+      </div>
     </div>
     <div class="header-actions">
       <span id="status" class="status idle" role="status"></span>
+      <button id="chapters" class="icon-button" type="button" title="Chapters" aria-label="Chapters" aria-haspopup="menu" hidden><svg viewBox="0 0 20 20" class="ico" aria-hidden="true"><path d="M6 3.5h8v13l-4-3-4 3z"/></svg></button>
       <button id="changes-badge" class="changes-badge" type="button" title="Changes" hidden>
         <span class="plus" id="changes-added"></span><span class="minus" id="changes-removed"></span><span class="chev">›</span>
       </button>
@@ -206,6 +207,7 @@
     <nav id="search-tabs" class="search-tabs" role="tablist">
       <button type="button" class="search-tab active" data-type="all" role="tab">All</button>
       <button type="button" class="search-tab" data-type="sessions" role="tab">Sessions</button>
+      <button type="button" class="search-tab" data-type="folders" role="tab">Folders</button>
       <button type="button" class="search-tab" data-type="code" role="tab">Code</button>
     </nav>
     <div id="search-results" class="search-results" role="listbox"></div>
@@ -258,6 +260,26 @@
         <button type="submit" class="primary">Compress</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="chats-browser" class="chats-browser" aria-labelledby="chats-browser-title">
+    <h2 id="chats-browser-title">Model Loom chats</h2>
+    <p class="hint">Largest first.</p>
+    <p class="hint" id="chats-browser-hint"></p>
+    <label class="check chats-browser-all"><input type="checkbox" id="chats-browser-all"> Select all <span id="chats-browser-count" class="storage-size"></span></label>
+    <div id="chats-browser-list" class="chats-browser-list" role="list"></div>
+    <div class="dialog-actions">
+      <button type="button" class="ghost" id="chats-browser-close">Close</button>
+      <button type="button" class="primary danger-fill" id="chats-browser-delete" disabled>Delete selected</button>
+    </div>
+  </dialog>
+  <dialog id="chat-preview" class="chat-preview" aria-labelledby="chat-preview-title">
+    <h2 id="chat-preview-title"></h2>
+    <p id="chat-preview-info" class="hint"></p>
+    <div id="chat-preview-messages" class="messages chat-preview-messages"></div>
+    <div class="dialog-actions">
+      <button type="button" class="ghost" id="chat-preview-close">Close</button>
+      <button type="button" class="primary danger-fill" id="chat-preview-delete">Delete</button>
+    </div>
   </dialog>
   <dialog id="env-dialog" class="env-dialog" aria-labelledby="env-dialog-title">
     <form id="env-form" method="dialog">
@@ -333,9 +355,19 @@
       <label class="check"><input name="leanTools" type="checkbox"> Lean tool set
         <span class="hint">Start with tools for each AI's role. Browser, images, audio, video and remote tools load when needed. Turn off to expose the full built-in tool set.</span>
       </label>
+      <label class="check"><input name="trimColdHistory" type="checkbox"> Trim old steps when the cache is cold
+        <span class="hint">When a Claude chat moves to another model, or goes on more than an hour after its last message, it is read again in full. With this on, its older steps go without long outputs and commands, written file texts and pictures, and without the earlier reasoning: 30–50% fewer tokens in a long chat. The original chat is archived.</span>
+      </label>
+      <label class="check"><input name="viewHistoricalImages" type="checkbox"> Allow viewing old images
+        <span class="hint">The model can list and open images from the original chat when needed.</span>
+      </label>
       <label>API timeout, minutes
         <input name="apiTimeoutMin" type="number" min="1" max="240" step="1">
         <span class="hint">How long a chat waits for the model server to answer one request before it retries or stops. A slow local model or a free online one may need more; 10 is Claude Code's own default.</span>
+      </label>
+      <label>Max thinking, tokens
+        <input name="maxThinkingTokens" type="number" min="1024" max="128000" step="1">
+        <span class="hint">The most one AI reply may spend thinking, at any thinking level; lower levels use less. Fewer tokens save the usage limit but leave less room for hard tasks. 31999 is Claude Code's own default. An AI can override it in Settings → AI → Limits.</span>
       </label>
       <label>Claude Code chats in the list
         <select name="claudeCodeChats">
@@ -344,6 +376,37 @@
         </select>
         <span class="hint">Chats from Claude Code (the Claude app, the terminal) have a section of their own. One you continue in Model Loom also shows in Recent and its folder.</span>
       </label>
+      <label>Auto-close chats
+        <select name="autoCloseMin">
+          <option value="0">Never</option>
+          <option value="5">After 5 minutes</option>
+          <option value="10">After 10 minutes</option>
+          <option value="30">After 30 minutes</option>
+          <option value="60">After 1 hour</option>
+        </select>
+        <span class="hint">An open chat you are not looking at and that is not working is closed after this long, so it stops taking memory. It stays in the chat list and opens again from there. A chat that is running, waiting for you or has an answer you have not seen stays open.</span>
+      </label>
+      <label>Archive inactive chats
+        <select name="autoArchiveDays">
+          <option value="0">Never</option>
+          <option value="1">After 1 day</option>
+          <option value="3">After 3 days</option>
+          <option value="7">After 7 days</option>
+          <option value="14">After 14 days</option>
+          <option value="30">After 30 days</option>
+        </select>
+        <span class="hint">Move chats to Archived after a stretch with no activity. Chats that are working, waiting for you, unread or pinned are never archived. An archived chat opens again from Archived.</span>
+      </label>
+      <label class="check"><input name="summaryNextSteps" type="checkbox"> Summary and next steps
+        <span class="hint">The AI ends a finished task with a short summary and suggested next steps. Applies to new chats.</span>
+      </label>
+      <label class="check"><input name="iosSimulator" type="checkbox"> iOS Simulator
+        <span class="hint">Chats may build, run and check iOS apps in the iOS Simulator with Xcode's tools (xcodebuild, simctl), taking screenshots of the simulator to see the result. Needs Xcode. Applies to new chats.</span>
+      </label>
+      <label class="check"><input name="keepAwake" type="checkbox"> Keep computer awake while the AI works
+        <span class="hint">Stop the computer from sleeping while a chat is working. Closing the lid still puts it to sleep.</span>
+      </label>
+      <label class="check sub-check"><input name="keepAwakeOnBattery" type="checkbox"> Keep awake on battery power</label>
       <div class="storage">
         <span class="storage-title">Storage</span>
         <div class="storage-row">
@@ -351,8 +414,11 @@
           <button type="button" id="clear-cache" class="ghost small">Clear chat cache</button>
         </div>
         <div class="storage-row">
-          <span><b>Model Loom chats</b> <span id="storage-chats" class="storage-size">…</span><span class="hint">Deleted chats go to the Trash in one folder, "Model Loom chats" with the date, so they can be put back. Chats from Claude Code are not deleted.</span></span>
-          <button type="button" id="delete-chats" class="ghost small danger">Delete all chats</button>
+          <span><b>Model Loom chats</b> <span id="storage-chats" class="storage-size">…</span><span class="hint" id="storage-trash-hint">Deleted chats go to the Trash in one folder, "Model Loom chats" with the date, so they can be put back. Chats from Claude Code are not deleted.</span></span>
+          <span class="storage-actions">
+            <button type="button" id="browse-chats" class="ghost small">Browse…</button>
+            <button type="button" id="delete-chats" class="ghost small danger">Delete all chats</button>
+          </span>
         </div>
       </div>
       <label>Environment variables
@@ -367,8 +433,37 @@
     </form>
 
     <section class="tab-panel appearance-panel" data-panel="appearance" hidden>
+      <div class="appearance-layout">
+      <nav class="appearance-nav" role="tablist" aria-label="Appearance">
+        <button type="button" class="appearance-nav-item active" data-appearance="themes" role="tab">Themes</button>
+        <button type="button" class="appearance-nav-item" data-appearance="text-size" role="tab">Text Size</button>
+      </nav>
+      <div class="appearance-body">
+      <div class="appearance-section" data-appearance-section="themes">
       <p class="hint">The theme applies right away and stays for the next start.</p>
       <div id="theme-grid" class="theme-grid" role="radiogroup" aria-label="Theme"></div>
+      </div>
+      <div class="appearance-section" data-appearance-section="text-size" hidden>
+      <p class="hint">Sizes apply right away and stay for the next start.</p>
+      <div class="text-size-block">
+        <div id="text-size-rows" class="text-size-rows"></div>
+        <div class="text-size-actions"><button type="button" id="text-size-reset" class="ghost small">Reset to defaults</button></div>
+        <div class="text-size-preview" aria-hidden="true">
+          <div class="tsp-side">
+            <div class="tsp-category">Folders</div>
+            <div class="tsp-folder">Folder Name</div>
+            <div class="tsp-chat active">Text size</div>
+            <div class="tsp-chat">Themes</div>
+          </div>
+          <div class="tsp-main">
+            <div class="tsp-bubble">Is this size easy to read?</div>
+            <div class="tsp-reply">This is how messages look at the chosen size. Move the sliders below and the preview changes with them.</div>
+          </div>
+        </div>
+      </div>
+      </div>
+      </div>
+      </div>
       <div class="dialog-actions">
         <button type="button" class="ghost" data-close>Close</button>
       </div>
@@ -417,21 +512,17 @@
         <p id="codex-account-error" class="error" role="alert" hidden></p>
       </div>
       <div id="ai-list" class="ai-list"></div>
-      <div class="skills-toolbar">
-        <button type="button" id="ai-add" class="ghost small">Add AI</button>
-      </div>
       <div class="dialog-actions">
+        <button type="button" id="ai-add" class="ghost small dialog-actions-start">Add AI</button>
         <button type="button" class="ghost" data-close>Close</button>
       </div>
     </section>
 
     <section class="tab-panel ai-panel" data-panel="multi" hidden>
-      <p class="hint" data-i18n-html="multi-hint">A Multi AI joins several AIs in one chat. Give each AI its roles: the one with <b>Planning</b> leads (else the first one), talks to you and hands the work of the other roles to their AIs for the whole chat. Pick it in the AI menu under the chat box. How to write rules: Multi_Readme.md.</p>
+      <p class="hint" data-i18n-html="multi-hint">A Multi AI joins several AIs in one chat. Give each AI its roles: the one with <b>Planner</b> leads (else the first one), talks to you and hands the work of the other roles to their AIs for the whole chat. Pick it in the AI menu under the chat box. How to write rules: Multi_Readme.md.</p>
       <div id="multi-list" class="ai-list"></div>
-      <div class="skills-toolbar">
-        <button type="button" id="multi-add" class="ghost small">Create</button>
-      </div>
       <div class="dialog-actions">
+        <button type="button" id="multi-add" class="ghost small dialog-actions-start">Create</button>
         <button type="button" class="ghost" data-close>Close</button>
       </div>
     </section>
@@ -499,6 +590,8 @@
 
     <section class="tab-panel" data-panel="usage" hidden>
       <p class="hint">The limits of each AI (Settings → AI → Limits) and how much of its usage limit all its chats spent in the current period, Multi AI work included. A period starts with the first request after the last one ended.</p>
+      <label class="check"><input id="hourly-limits" type="checkbox"> Show the hourly limit on the chat badge
+        <span class="hint">When an AI has a 5-hour or other shorter limit, the ring in the chat shows that one instead of the weekly limit.</span></label>
       <div id="usage-list" class="usage-list"></div>
       <div class="dialog-actions">
         <button type="button" class="ghost" data-close>Close</button>
@@ -555,6 +648,7 @@
   <script src="i18n.js"></script>
   <script src="markdown.js"></script>
   <script src="file-links.js"></script>
+  <script src="multi-progress.js"></script>
   <script src="app.js"></script>
   <script src="panel.js"></script>
 </body>

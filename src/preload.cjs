@@ -3,6 +3,12 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('desk', {
   platform: process.platform,
+  // A question from the main process, shown in the window's own dialog; the answer (true / false) goes back.
+  onAsk: (handler) => ipcRenderer.on('ui:ask', async (_event, id, ask) => {
+    let answer = false;
+    try { answer = !!(await handler(ask)); } catch { /* unanswered is Cancel */ }
+    ipcRenderer.send('ui:answer', id, answer);
+  }),
   appMenu: {
     open: (options) => ipcRenderer.invoke('app:menu', options),
     onAction: (handler) => ipcRenderer.on('app:action', (_event, action) => handler(action)),
@@ -18,6 +24,7 @@ contextBridge.exposeInMainWorld('desk', {
   // Dropped files: the sandboxed page cannot see their paths, the preload can.
   clipboardFiles: () => ipcRenderer.invoke('clipboard:files'),
   saveImage: (name, data) => ipcRenderer.invoke('image:save', { name, data }),
+  saveQuestionAttachment: (item) => ipcRenderer.invoke('question:save-attachment', item),
   clipboard: {
     readText: () => ipcRenderer.invoke('clipboard:read-text'),
     writeText: (text) => ipcRenderer.invoke('clipboard:write-text', { text }),
@@ -31,7 +38,8 @@ contextBridge.exposeInMainWorld('desk', {
   storage: {
     info: () => ipcRenderer.invoke('storage:info'),
     clearCache: () => ipcRenderer.invoke('storage:clear-cache'),
-    deleteChats: () => ipcRenderer.invoke('storage:delete-chats'),
+    deleteChats: (ids) => ipcRenderer.invoke('storage:delete-chats', ids ? { ids } : {}),
+    chats: () => ipcRenderer.invoke('storage:chats'),
   },
   describeFiles: (files) => ipcRenderer.invoke('files:describe', { paths: Array.from(files).map((file) => webUtils.getPathForFile(file)).filter(Boolean) }),
   createSession: (options) => ipcRenderer.invoke('session:create', options),
@@ -40,6 +48,7 @@ contextBridge.exposeInMainWorld('desk', {
   setMode: (id, mode) => ipcRenderer.invoke('session:mode', { id, mode }),
   setThinking: (id, level) => ipcRenderer.invoke('session:thinking', { id, level }),
   saveThinking: (level) => ipcRenderer.invoke('settings:thinking', { level }),
+  setHourlyLimits: (on) => ipcRenderer.invoke('settings:hourly-limits', { on }),
   setNewSkillsInClaude: (on) => ipcRenderer.invoke('settings:new-skills-in-claude', { on }),
   setAutoUserSkills: (folder, on) => ipcRenderer.invoke('settings:auto-user-skills', { folder, on }),
   setAutoNextStep: (folder, max) => ipcRenderer.invoke('settings:auto-next-step', { folder, max }),
@@ -61,6 +70,7 @@ contextBridge.exposeInMainWorld('desk', {
     onSignedIn: (handler) => ipcRenderer.on('claude:signed-in', (_event, status) => handler(status)),
     onSignedOut: (handler) => ipcRenderer.on('claude:signed-out', (_event, result) => handler(result)),
     logout: () => ipcRenderer.invoke('claude:logout'),
+    onCreditsOnly: (handler) => ipcRenderer.on('claude:credits-only', (_event, marks) => handler(marks)),
   },
   codexAccount: {
     models: () => ipcRenderer.invoke('codex:models'),
@@ -87,8 +97,11 @@ contextBridge.exposeInMainWorld('desk', {
   listHistory: (cwd) => ipcRenderer.invoke('history:list', { cwd }),
   listAllChats: () => ipcRenderer.invoke('history:all'),
   pinChat: (sessionId, pinned) => ipcRenderer.invoke('chats:pin', { sessionId, pinned }),
+  pinFolder: (folder, pinned) => ipcRenderer.invoke('folders:pin', { folder, pinned }),
+  movePinnedFolder: (folder, target, after) => ipcRenderer.invoke('folders:move-pinned', { folder, target, after }),
   renameChat: (sessionId, title, cwd, store) => ipcRenderer.invoke('chats:rename', { sessionId, title, cwd, store }),
   archiveChat: (sessionId, cwd, archived, store) => ipcRenderer.invoke('chats:archive', { sessionId, cwd, archived, store }),
+  setWorking: (working) => ipcRenderer.send('power:working', working),
   markUnread: (sessionId, unread) => ipcRenderer.invoke('chats:unread', { sessionId, unread }),
   deleteChat: (sessionId, store) => ipcRenderer.invoke('chats:delete', { sessionId, store }),
   forkChat: (sessionId, cwd, store, upToMessageId, title) => ipcRenderer.invoke('chats:fork', { sessionId, cwd, store, upToMessageId, title }),
@@ -99,6 +112,7 @@ contextBridge.exposeInMainWorld('desk', {
   openApps: () => ipcRenderer.invoke('open:apps'),
   openIn: (target, folder) => ipcRenderer.invoke('open:in', { target, folder }),
   historyMessages: (sessionId, cwd, store) => ipcRenderer.invoke('history:messages', { sessionId, cwd, store }),
+  saveNotice: (sessionId, notice) => ipcRenderer.invoke('notices:add', { sessionId, notice }),
   listTasks: (sessionId, store) => ipcRenderer.invoke('tasks:list', { sessionId, store }),
   listPlugins: (cwd) => ipcRenderer.invoke('plugins:list', { cwd }),
   selectExternalContext: (cwd, file, selected) => ipcRenderer.invoke('plugins:select', { cwd, file, selected }),

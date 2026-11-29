@@ -174,3 +174,28 @@ test('consecutive actions hand the cursor over without hiding it', async t => {
   assert.equal(hidden, 0);
   assert.equal(cursor.current, second);
 });
+
+test('a drag cursor glides through via points to the end and stays there', async t => {
+  const { cursor, windows, session } = fixture(t);
+  // image (100,100) -> screen (-600,300); via (100,200) -> (-600,500); end (300,200) -> (-200,500)
+  const marker = await cursor.begin(session, { targetId: 'target', action: 'drag', observation, args: { x: 100, y: 100, via: [{ x: 100, y: 200 }], toX: 300, toY: 200 } });
+  const window = windows[0], seen = [];
+  const place = cursor.place.bind(cursor);
+  cursor.place = point => { seen.push(point); place(point); };
+  await cursor.trail(marker);
+  assert.ok(seen.some(p => p.x === -600 && p.y === 500), 'passes the via point');
+  assert.deepEqual(seen.at(-1), { x: -200, y: 500 });
+  await cursor.finish(marker);
+  assert.deepEqual(window.bounds, { x: -232, y: 468, width: 104, height: 104 });
+  assert.equal(cursorPoint({ action: 'key', observation, previous: cursor.points.get(session).get('target') }).x, -200);
+});
+
+test('finish ends a drag trail early and places the cursor at the end', async t => {
+  const { cursor, windows, session } = fixture(t);
+  const marker = await cursor.begin(session, { targetId: 'target', action: 'drag', observation, args: { x: 0, y: 0, toX: 399, toY: 299 } });
+  const trail = cursor.trail(marker);
+  await pause(40);
+  await cursor.finish(marker);
+  await trail;
+  assert.deepEqual(windows[0].bounds, { x: Math.round(-800 + 399 * 2 - 32), y: Math.round(100 + 299 * 2 - 32), width: 104, height: 104 });
+});

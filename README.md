@@ -34,7 +34,8 @@ Model Loom is an independent project, not made or endorsed by Anthropic or OpenA
   whole chat. See [Multi_Readme.md](Multi_Readme.md).
 - **Images, video and audio in the chat.** Generate and edit images (edit, inpaint, outpaint, upscale), make
   video clips, speech and cloned voices, transcripts and subtitles, music and sound effects with the models on
-  your servers. The files are saved in the project and shown in the chat.
+  your servers, in a Multi AI chat (a chat with one AI does not get these tools; a ChatGPT chat still draws with
+  ChatGPT's own image generation). The files are saved in the project and shown in the chat.
 - **A workspace around the agent.** Chats per project folder; another git branch runs in its own worktree;
   a side panel with a terminal, the uncommitted diff, a browser the agent can drive, and the files it wrote.
   Messages sent while the agent works reach it at its next step. Chats keep running in the tray.
@@ -112,7 +113,7 @@ rm -rf "/Applications/Model Loom.app" && cp -R "dist/mac-arm64/Model Loom.app" /
 
 ```sh
 npm start           # run from source
-npm run dist:win    # → dist/Model-Loom-Setup-0.2.0.exe (NSIS installer) and dist/win-unpacked
+npm run dist:win    # → dist/Model-Loom-Setup-0.3.0.exe (NSIS installer) and dist/win-unpacked
 ```
 
 `dist:win` skips electron-builder's native rebuild (`-c.npmRebuild=false`): node-pty ships N-API prebuilds for
@@ -187,7 +188,7 @@ npx electron tests/preview-smoke.cjs /absolute/path/to/app.asar     # packaged p
   setup (a plugin's chrome-devtools, Playwright, Puppeteer, Claude in Chrome) are turned off in Model Loom's
   chats, since they open Chrome in a window of its own.
 - **Settings → Multi AI** (opens with two or more AIs): joins several AIs in one chat, each with roles;
-  the one with Planning leads and hands the other roles' work to their AIs. See [Multi_Readme.md](Multi_Readme.md).
+  the one with Planner leads and hands the other roles' work to their AIs. See [Multi_Readme.md](Multi_Readme.md).
   Overview → Context lists each member's own usage. Rows start collapsed; opening another member closes
   the previous breakdown. The list scrolls within a limited height, and members show their context after answering.
   Local model windows are read from the active server (Unsloth status or llama.cpp `/props`), with a model-list

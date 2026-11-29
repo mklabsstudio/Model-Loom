@@ -1,0 +1,30 @@
+import test, { mock } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+let userData;
+mock.module('electron', {namedExports:{app:{getPath:()=>userData},shell:{}}});
+const {ensurePlugin,listSkills,setSkillEnabled} = await import('../src/skills.js');
+const {runtimePlugins} = await import('../src/runtime-plugin.js');
+const {skillCatalog} = await import('../src/codex-tools.js');
+
+test('browser skill and harness reach SDK/Codex catalogs and preserve user edits', t => {
+  userData=fs.mkdtempSync(path.join(os.tmpdir(),'loom-browser-skill-'));
+  t.after(()=>fs.rmSync(userData,{recursive:true,force:true}));
+  const own=ensurePlugin();
+  const skill=listSkills().find(s=>s.id==='browser-verification');
+  assert.equal(skill.enabled,true);
+  const view=runtimePlugins({root:path.join(userData,'runtime'),own,skills:listSkills().filter(s=>s.enabled)});
+  assert.ok(view.skills.includes('agent-desk:browser-verification'));
+  const entry=skillCatalog(view.plugins).find(s=>s.slash==='agent-desk:browser-verification');
+  assert.ok(entry);
+  assert.ok(fs.readFileSync(path.join(path.dirname(entry.file),'scripts/browser-harness.mjs'),'utf8').includes('checkCanvasResize'));
+  const source=path.join(userData,'plugin/skills/browser-verification/SKILL.md');
+  fs.appendFileSync(source,'\nUser note.\n');
+  ensurePlugin();
+  assert.match(fs.readFileSync(source,'utf8'),/User note/);
+  setSkillEnabled('browser-verification',false);
+  ensurePlugin();
+  assert.equal(listSkills().find(s=>s.id==='browser-verification').enabled,false);
+});

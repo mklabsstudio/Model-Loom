@@ -13,8 +13,8 @@ test('prefers scoped quotas, whitelists fields, converts reset seconds and prese
   const report = codexUsageReport({ ...response(0), accessToken: 'secret' });
   assert.equal(report.title, 'Codex · ChatGPT · plus');
   assert.deepEqual(report.windows, [
-    { sharedWindow: 'codex:codex:primary', label: '5-hour limit', percent: 0, resetsAt: 1793285222000 },
-    { sharedWindow: 'codex:codex:secondary', label: 'Weekly limit', percent: 34, resetsAt: 1793778534000 },
+    { sharedWindow: 'codex:codex:primary', label: '5-hour limit', minutes: 300, percent: 0, resetsAt: 1793285222000 },
+    { sharedWindow: 'codex:codex:secondary', label: 'Weekly limit', minutes: 10080, percent: 34, resetsAt: 1793778534000 },
   ]);
   assert.ok(!JSON.stringify(report).includes('secret'));
   assert.equal(codexUsageReport({ rateLimits: bucket(71) }).windows[0].percent, 71);
@@ -228,14 +228,14 @@ test('server outcomes are respected and partial quota pushes preserve the reset 
   assert.equal((await pending.usage.read(true)).resetPending, true, 'a network failure must still allow checking the pending request');
 });
 
-test('reset IPC rejects foreign windows and uses a native confirmation with Cancel as default', async () => {
+test('reset IPC rejects foreign windows and asks in the app window with Cancel as the safe answer', async () => {
   const main = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   const handlers = new Map(), webContents = {}, choices = [];
-  let confirmed = 0, response = 0;
+  let confirmed = 0, answer = false;
   const context = vm.createContext({
     window: { webContents }, settings: { language: 'uk' },
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
-    dialog: { showMessageBox: async (_window, options) => { choices.push(options); return { response }; } },
+    askInWindow: async (options) => { choices.push(options); return answer; },
     codexUsage: { consumeReset: async confirm => { const allowed = await confirm({ retry: false }); if (allowed) confirmed++; return { ok: true, cancelled: !allowed }; } },
   });
   vm.runInContext(main.slice(main.indexOf("ipcMain.handle('usage:codex-reset'"), main.indexOf("ipcMain.handle('usage:status'")), context);
@@ -244,10 +244,10 @@ test('reset IPC rejects foreign windows and uses a native confirmation with Canc
   assert.equal(choices.length, 0);
   assert.equal((await reset({ sender: webContents })).cancelled, true);
   assert.equal(confirmed, 0);
-  assert.equal(choices[0].defaultId, 0);
-  assert.equal(choices[0].cancelId, 0);
-  assert.equal(choices[0].buttons[0], 'Скасувати');
-  response = 1;
+  assert.equal(choices[0].cancel, 'Скасувати');
+  assert.equal(choices[0].ok, 'Використати 1 скидання');
+  assert.equal(choices[0].danger, false);
+  answer = true;
   assert.equal((await reset({ sender: webContents })).cancelled, false);
   assert.equal(confirmed, 1);
 });

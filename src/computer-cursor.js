@@ -5,17 +5,17 @@ import { fileURLToPath } from 'node:url';
 const SIZE = 104;
 const HOTSPOT = { x: 32, y: 32 };
 const finite = value => typeof value === 'number' && Number.isFinite(value);
-const visibleActions = new Set(['click', 'press', 'scroll', 'type', 'key']);
+const visibleActions = new Set(['click', 'press', 'scroll', 'type', 'key', 'drag', 'move', 'adjust']);
 
 // Native Windows window frames use physical pixels; Electron windows use DIP.
 export function cursorPoint({ action, args = {}, observation, element, previous }) {
   const frame = observation?.frame;
   if (!visibleActions.has(action) || !frame || ![frame.x, frame.y, frame.width, frame.height].every(finite) || frame.width <= 0 || frame.height <= 0) return null;
   let u, v;
-  if (action === 'click' || action === 'scroll') {
+  if (['click', 'scroll', 'drag', 'move'].includes(action)) {
     if (![args.x, args.y, observation.imageWidth, observation.imageHeight].every(finite) || observation.imageWidth <= 0 || observation.imageHeight <= 0) return null;
     u = args.x / observation.imageWidth; v = args.y / observation.imageHeight;
-  } else if (action === 'press') {
+  } else if (action === 'press' || action === 'adjust') {
     const bounds = element?.frame;
     if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(finite) || bounds.width <= 0 || bounds.height <= 0) return null;
     u = (bounds.x + bounds.width / 2) / frame.width; v = (bounds.y + bounds.height / 2) / frame.height;
@@ -40,7 +40,7 @@ function delay(ms, signal) {
 }
 
 export class ComputerUseCursor {
-  constructor({ platform = process.platform, makeWindow = options => new BrowserWindow(options), toDip = point => screen.screenToDipPoint(point), duration = 160 } = {}) {
+  constructor({ platform = process.platform, makeWindow = options => new BrowserWindow(options), toDip = point => screen.screenToDipPoint(point), duration = 100 } = {}) {
     Object.assign(this, { platform, makeWindow, toDip, duration });
     this.window = null; this.ready = null; this.current = null; this.lastPoint = null;
     this.points = new WeakMap(); this.closed = false;
@@ -121,6 +121,12 @@ export class ComputerUseCursor {
     const signal = externalSignal ? AbortSignal.any([externalSignal, marker.controller.signal]) : marker.controller.signal;
     marker.screenPoint = this.screenPoint(point);
     if (![marker.screenPoint?.x, marker.screenPoint?.y].every(finite)) { this.hide(); return null; }
+    if (action === 'drag') {
+      // The real pointer stays where the user left it, so this cursor shows the gesture: via points, then the end.
+      const path = [...(Array.isArray(args.via) ? args.via : []), { x: args.toX, y: args.toY }]
+        .map(p => cursorPoint({ action, args: p, observation })).map(p => p && { point: p, screen: this.screenPoint(p) });
+      if (path.every(p => p && [p.screen?.x, p.screen?.y].every(finite))) marker.path = path;
+    }
     this.current = marker;
     const onAbort = () => this.cancel(marker);
     signal.addEventListener('abort', onAbort, { once: true });
@@ -142,8 +148,25 @@ export class ComputerUseCursor {
     } catch (error) { this.cancel(marker); throw error; }
     finally { signal.removeEventListener('abort', onAbort); if (signal.aborted) this.cancel(marker); }
   }
+  // Glides along a drag's path while the native gesture runs, at about its pace (30 ms before the press,
+  // 12 ms per step of up to 12 px, at most 30 steps a segment). finish() places it at the end in any case.
+  async trail(marker, signal) {
+    if (!marker?.path || !await delay(30, signal)) return;
+    let from = marker.screenPoint;
+    for (const { screen: to } of marker.path) {
+      const steps = Math.max(1, Math.min(30, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 12)));
+      const frames = Math.max(1, Math.ceil(steps * 12 / 16));
+      for (let i = 1; i <= frames; i++) {
+        if (!await delay(steps * 12 / frames, signal) || this.current !== marker || marker.finishing || !this.window || this.window.isDestroyed()) return;
+        this.place({ x: from.x + (to.x - from.x) * i / frames, y: from.y + (to.y - from.y) * i / frames });
+      }
+      from = to;
+    }
+  }
   async finish(marker) {
     if (!marker || this.current !== marker || this.closed || !this.window || this.window.isDestroyed()) return;
+    marker.finishing = true;
+    if (marker.path) ({ point: marker.point, screen: marker.screenPoint } = marker.path.at(-1));
     if (!this.points.has(marker.session)) this.points.set(marker.session, new Map());
     this.points.get(marker.session).set(marker.targetId, marker.point);
     await this.render({ action: marker.action, phase: 'completed' });

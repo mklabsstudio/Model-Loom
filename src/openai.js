@@ -5,6 +5,8 @@
 // so like relay.js it also reaches servers on the local network.
 import crypto from 'node:crypto';
 import http from 'node:http';
+import { trimRequest } from './trim-history.js';
+import { askThrough, compactRequest, INTERNAL_HEADER } from './relay-compact.js';
 
 const TIMEOUT_MS = 30 * 60 * 1000;
 const id = (prefix) => `${prefix}_${crypto.randomBytes(12).toString('hex')}`;
@@ -224,7 +226,7 @@ export async function chatModelProblem({ baseUrl, apiKey, model }) {
   const kind = await mediaKind({ baseUrl, apiKey, model });
   if (kind) {
     const what = { speech: 'a speech (text to speech)', transcription: 'a speech recognition', video: 'a video', image: 'an image' }[kind] || 'a media';
-    return `${model} is ${what} model: it works for that role in a Multi AI team (with a text model for Planning), not as the AI a chat talks to.`;
+    return `${model} is ${what} model: it works for that role in a Multi AI team (with a text model as the Planner), not as the AI a chat talks to.`;
   }
   const embeddings = await list('/embeddings/models');
   const chat = (m) => !m.architecture?.output_modalities || m.architecture.output_modalities.includes('text');
@@ -330,7 +332,7 @@ async function relayError(response, outgoing, config) {
 
 const relays = new Map();      // AI id → Promise of { port, config }
 
-async function handle(incoming, outgoing, config) {
+async function handle(incoming, outgoing, config, port) {
   const chunks = [];
   for await (const chunk of incoming) chunks.push(chunk);
   const send = (status, json) => {
@@ -341,10 +343,24 @@ async function handle(incoming, outgoing, config) {
     return send(404, { type: 'error', error: { type: 'not_found_error', message: `Model Loom OpenAI relay: no ${incoming.method} ${incoming.url}` } });
   }
   let request;
+  let raw;
   try {
-    request = JSON.parse(Buffer.concat(chunks));
+    raw = Buffer.concat(chunks);
+    request = JSON.parse(raw);
   } catch {
     return send(400, { type: 'error', error: { type: 'invalid_request_error', message: 'Model Loom OpenAI relay: the request is not JSON' } });
+  }
+  // A long chat goes without what its older steps no longer need (trim-history.js), and is compacted inside the
+  // turn when it reaches the compaction point (relay-compact.js). The relay's own summary requests go as they are.
+  if (!incoming.headers[INTERNAL_HEADER] && !/count_tokens/.test(incoming.url)) {
+    const original = request;
+    const window = config.contextWindow;
+    request = await compactRequest(request, {
+      window, share: config.compactShare,
+      ask: askThrough(port, { path: incoming.url, headers: incoming.headers, model: request.model }),
+      prepare: (r) => trimRequest(r, { size: r === original ? raw.length : undefined, window }),
+    });
+    if (outgoing.destroyed) return;
   }
   // Chat completions have no token counter: about four characters a token is close enough for the context bar.
   if (/count_tokens/.test(incoming.url)) return send(200, { input_tokens: Math.ceil(JSON.stringify(request).length / 4) });
@@ -408,7 +424,7 @@ async function handle(incoming, outgoing, config) {
 
 function startRelay(config) {
   const server = http.createServer((incoming, outgoing) => {
-    handle(incoming, outgoing, config).catch((error) => {
+    handle(incoming, outgoing, config, server.address().port).catch((error) => {
       if (!outgoing.headersSent) outgoing.writeHead(500, { 'content-type': 'application/json' });
       outgoing.end(JSON.stringify({ type: 'error', error: { type: 'api_error', message: `Model Loom OpenAI relay: ${error.message}` } }));
     });
@@ -426,6 +442,6 @@ function startRelay(config) {
 export async function openaiBaseUrl(provider) {
   if (!relays.has(provider.id)) relays.set(provider.id, startRelay({}));
   const relay = await relays.get(provider.id);
-  Object.assign(relay.config, { baseUrl: provider.baseUrl, model: provider.model, apiKey: provider.apiKey, timeoutMs: provider.timeoutMs });
+  Object.assign(relay.config, { baseUrl: provider.baseUrl, model: provider.model, apiKey: provider.apiKey, timeoutMs: provider.timeoutMs, contextWindow: provider.contextWindow, compactShare: provider.compactShare });
   return `http://127.0.0.1:${relay.port}`;
 }

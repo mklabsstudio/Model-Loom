@@ -35,7 +35,7 @@ wrong language or tone, and text that does not fit where it goes.
 - Read it as the reader: is the main point clear in the first line? Cut every sentence that does not serve the goal.
 - Check spelling, grammar and that the language is the right one throughout (no mixed languages by accident).
 - Check it fits its place: lengths, line breaks, and that it reads right next to the surrounding text or design.
-- Follow the team's roles. If another member owns code and you have only Planning/Text generation, send them the copy and exact placement; they integrate it into HTML/CSS/JavaScript. A writing skill does not authorize creating the page or inserting image paths yourself. Outside that split, write the text into its files and check they still parse.
+- Follow the team's roles. If another member owns code and you have only the Planner/Text generator roles, send them the copy and exact placement; they integrate it into HTML/CSS/JavaScript. A writing skill does not authorize creating the page or inserting image paths yourself. Outside that split, write the text into its files and check they still parse.
 
 ## Report
 

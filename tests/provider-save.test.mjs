@@ -27,7 +27,7 @@ function backend(t, { mediaKind = pending, chatModelProblem = pending } = {}) {
   const context = vm.createContext({
     settings: loadSettings(), saveSettings, upsertProvider,
     providerById: (settings, id) => settings.providers.find(p => p.id === id),
-    mediaKind, chatModelProblem,
+    mediaKind, chatModelProblem, applyMaxThinking: () => {},
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
   });
   vm.runInContext(main.slice(main.indexOf("ipcMain.handle('providers:save'"), main.indexOf("ipcMain.handle('providers:remove'")), context);
@@ -114,4 +114,18 @@ test('Anthropic settings skip OpenAI model diagnostics', () => {
   f.context.window.desk.checkProviderModel = () => { throw Error('Unexpected remote check'); };
   assert.equal(f.check(), undefined);
   assert.equal(f.toasts.length, 0);
+});
+
+test('"Send only the latest step\'s reasoning" is saved for a Messages API AI, survives a reload, and not for OpenAI', () => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'old-thinking-'));
+  try {
+    const base = loadSettings();
+    const local = upsertProvider(base, { name: 'InkLing', baseUrl: 'http://192.168.0.254:8080', format: 'anthropic', dropOldThinking: true });
+    saveSettings(local.settings);
+    assert.equal(loadSettings().providers.find((p) => p.id === local.id).dropOldThinking, true);
+    const off = upsertProvider(local.settings, { id: local.id, name: 'InkLing', baseUrl: 'http://192.168.0.254:8080', format: 'anthropic' });
+    assert.equal('dropOldThinking' in off.settings.providers.find((p) => p.id === local.id), false, 'unticked: no field left');
+    const openai = upsertProvider(base, { name: 'LM', baseUrl: 'http://192.168.0.254:1234/v1', model: 'qwen', format: 'openai', dropOldThinking: true });
+    assert.equal('dropOldThinking' in openai.settings.providers.find((p) => p.id === openai.id), false);
+  } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ContextWindows, readServerContext, runtimeTokenLimits, syncContextWindow } from '../src/context.js';
-import { withBudget } from '../src/relay.js';
+import { withBudget, withoutSchema } from '../src/relay.js';
 
 const nemo = { baseUrl: 'http://model.test/v1', model: 'unsloth/Nemo-GGUF:UD-IQ3_XXS', apiKey: 'test-key' };
 const response = (value, ok = true) => ({ ok, json: async () => value });
@@ -90,4 +90,11 @@ test('relay thinking leaves room for the answer inside a small-window reply budg
   assert.equal(withBudget({ max_tokens: 1024, output_config: { effort: 'high' } }).reasoning_budget_tokens, undefined);
   assert.equal(withBudget({ max_tokens: 7500, thinking: { type: 'disabled' }, output_config: { effort: 'high' } }).reasoning_budget_tokens, undefined);
   assert.equal(withBudget({ max_tokens: 7500, reasoning_budget_tokens: 2000, output_config: { effort: 'high' } }).reasoning_budget_tokens, 2000);
+});
+
+test('relay drops the title JSON schema that local servers turn into a filler grammar, but not from agent requests', () => {
+  const format = { type: 'json_schema', schema: { type: 'object', properties: { title: { type: 'string' } } } };
+  assert.deepEqual(withoutSchema({ messages: [], output_config: { effort: 'medium', format } }).output_config, { effort: 'medium' });
+  const agent = { messages: [], tools: Array(5).fill({ name: 't' }), output_config: { format } };
+  assert.equal(withoutSchema(agent).output_config.format, format);
 });

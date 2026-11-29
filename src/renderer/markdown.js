@@ -62,7 +62,38 @@
   const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
   const cells = (text) => text.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
 
+  // A tool call some models write as text instead of calling the tool (Qwen's <tool_call><function=name>
+  // <parameter=key>value</parameter>…, or <tool_call>{"name": …, "arguments": {…}}): nothing ran, and the
+  // agent is sent back to call it for real (guardStop in sessions.js). Shown as one line with the tool and
+  // its arguments, not as the raw tags. One being streamed has no closing tag yet. Code blocks are left alone.
+  const TEXT_CALL = /^[ \t]*(?:<tool_call>\s*(?=<function=|\{)[\s\S]*?(?:<\/tool_call>|$(?![\s\S]))|<function=[\w.-]+>[\s\S]*?(?:<\/function>\s*(?:<\/tool_call>)?|$(?![\s\S])))/gm;
+  function textCall(raw) {
+    let name = /<function=([\w.-]+)>/.exec(raw)?.[1] || '';
+    let args = [...raw.matchAll(/<parameter=([\w.-]+)>\s*([\s\S]*?)\s*(?:<\/parameter>|$)/g)].map(([, key, value]) => [key, value]);
+    if (!name) {
+      try {
+        const call = JSON.parse(raw.replace(/<\/?tool_call>/g, '').trim());
+        name = call.name || '';
+        const input = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments || call.parameters || {};
+        args = Object.entries(input).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)]);
+      } catch { /* still streaming, or not JSON */ }
+    }
+    const short = name.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, '');
+    const note = window.i18n?.t?.('Written as text, not run') || 'Written as text, not run';
+    const shown = args.map(([key, value]) => `<span class="text-call-arg"><b>${escape(key)}</b> ${escape(value.replace(/\s+/g, ' ').slice(0, 300))}</span>`).join('');
+    return `<div class="text-call" title="${escape(name ? `${name}\n${note}` : note)}"><span class="text-call-name">${escape(short || 'tool call')}</span>${shown}<small>${escape(note)}</small></div>`;
+  }
+
   function render(source) {
+    // Tool calls written as text (outside code blocks) become a placeholder line, filled in at the end.
+    const calls = [];
+    source = (source || '').split(/(```[\s\S]*?(?:```|$))/).map((part, i) => (i % 2 ? part
+      : part.replace(TEXT_CALL, (raw) => `\n\u0002${calls.push(textCall(raw)) - 1}\u0002\n`))).join('');
+    if (calls.length) return renderLines(source).replace(/<p>\u0002(\d+)\u0002<\/p>/g, (_, i) => calls[+i]);
+    return renderLines(source);
+  }
+
+  function renderLines(source) {
     const out = [];
     const lines = escape(source || '').split('\n');
     let list = null;
@@ -104,6 +135,15 @@
           body.push(row(lines[i], 'td'));
         }
         out.push(`<div class="md-table"><table><thead>${row(line, 'th')}</thead><tbody>${body.join('')}</tbody></table></div>`);
+        continue;
+      }
+      // A quote: the lines that start with "> " (Reply and Attach selection as context write them too).
+      if (/^\s*&gt;/.test(line)) {
+        closeList();
+        const quoted = [];
+        for (; i < lines.length && /^\s*&gt;/.test(lines[i]); i++) quoted.push(lines[i].replace(/^\s*&gt; ?/, ''));
+        i--;
+        out.push(`<blockquote>${render(quoted.join('\n').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'))}</blockquote>`);
         continue;
       }
       const heading = /^(#{1,4})\s+(.*)$/.exec(line);

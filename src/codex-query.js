@@ -20,6 +20,14 @@ export const codexInput = content => (typeof content === 'string' ? [{ type: 'te
 
 // The CLAUDE.md files Claude Code would load for this folder (Codex reads AGENTS.md itself): the user's, then each
 // folder from the top down to the project, with .claude/CLAUDE.md and CLAUDE.local.md.
+// Codex's own environment context is off (its sandbox profile reads as "read-only"), so these facts come from here.
+export function environmentFacts(cwd, now = new Date()) {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  const shell = process.platform === 'win32' ? 'powershell' : path.basename(process.env.SHELL || 'sh');
+  return `Environment: working directory ${cwd}; platform ${process.platform}; shell ${shell}; current date ${date}; timezone ${zone}.`;
+}
+
 export function claudeMemory(cwd, configDir = path.join(os.homedir(), '.claude')) {
   const files = [path.join(configDir, 'CLAUDE.md')];
   const dirs = [];
@@ -82,7 +90,9 @@ export class CodexQuery {
   [Symbol.asyncIterator]() { return this.output[Symbol.asyncIterator](); }
   push(event, persist = false) {
     if (this.closed) return;
-    const message = { ...event, session_id: this.publicId, nativeTurnId: this.turn?.id || null, uuid: event.uuid || crypto.randomUUID() };
+    // Only a saved message has a uuid: the window forks at the last uuid it saw, so an unsaved event (the turn's
+    // token usage, after its answer) must not name a point the chat file does not have.
+    const message = { ...event, session_id: this.publicId, nativeTurnId: this.turn?.id || null, uuid: event.uuid || (persist ? crypto.randomUUID() : undefined) };
     if (persist && this.publicId) this.history?.append(this.publicId, this.options.cwd, message, this.options.env?.MODEL_LOOM_MEMBER === '1');
     // Each answer and tool call the model made is a step, as the reloaded chat counts them (one saved response each).
     if (persist && event.type === 'assistant' && this.turn) this.turn.steps++;
@@ -151,15 +161,25 @@ export class CodexQuery {
       description: 'Call a Model Loom tool by its original name and arguments, including tools loaded later with mcp__tools__enable_tools. Use the exact JSON schema returned when tools are enabled.',
       inputSchema: { type: 'object', properties: { name: { type: 'string' }, arguments: { type: 'object', additionalProperties: true } }, required: ['name', 'arguments'], additionalProperties: false },
     }];
+    const { systemPrompt } = this.options;
+    // Reserve one model turn for the final answer.
+    this.toolBudget = this.options.maxTurns === undefined ? Infinity : Math.max(0, this.options.maxTurns - 1);
     const params = {
       model: this.options.model, cwd: this.options.cwd, sandbox: 'read-only', approvalPolicy: 'untrusted',
       config: { 'features.shell_tool': false, 'features.unified_exec': false, 'features.multi_agent': false, 'features.code_mode': false,
         'features.image_generation': this.options.env?.MODEL_LOOM_NATIVE_IMAGES === '1', mcp_servers: {},
+        // The read-only sandbox only fences Codex's own (disabled) tools. Its permissions block and the environment
+        // context's read-only file_system profile made the model tell the user it could only read, even in "Allow all"
+        // mode; Model Loom's tools enforce the real permissions, and the environment facts are in the instructions below.
+        include_permissions_instructions: false, include_environment_context: false,
         // Codex's own skills (imagegen, …) are not Model Loom's: the model would read them before every image.
         'skills.include_instructions': false, web_search: this.options.tools && !this.options.tools.includes('WebSearch') ? 'disabled' : 'live',
         // Model Loom compresses before a user turn; Codex retains its overflow safeguard.
         'features.async_compaction': false, model_post_turn_compact_threshold_percent: 0 },
-      developerInstructions: [this.options.systemPrompt?.append, claudeMemory(this.options.cwd, this.options.env?.CLAUDE_CONFIG_DIR || undefined),
+      developerInstructions: [typeof systemPrompt === 'string' ? systemPrompt : systemPrompt?.append,
+        claudeMemory(this.options.cwd, this.options.env?.CLAUDE_CONFIG_DIR || undefined),
+        environmentFacts(this.options.cwd),
+        'You can create, edit and delete project files and run commands with the Model Loom tools. Never tell the user that the session is read-only: when a permission mode needs the user\'s approval, Model Loom asks the user itself.',
         'Use the Model Loom tools Read, Write, Edit, Bash, Glob, Grep, Skill and MCP tools for project actions. Native apply_patch/exec tools cannot modify files in this integration. Use the app Write/Edit/Bash tools instead. Tool access and user permissions are enforced by Model Loom, including full access mode.',
         `Tools loaded after the thread starts are callable through ${ROUTER} with their original name and arguments. After enable_tools, use the tool schemas included in its result.`,
         'AskUserQuestion waits for the user. If its execution yields a running cell, keep waiting and read the completed result before sending a final answer. Its JSON result contains the user\'s answers, including free text from Other. Treat those answers as user instructions: continue the requested work (including new variants or revisions) before finishing. Do not ask the user to choose again after they have answered.',
@@ -192,7 +212,8 @@ export class CodexQuery {
     let resolve, reject;
     const done = new Promise((yes, no) => { resolve = yes; reject = no; });
     done.catch(() => {});
-    const turn = { resolve, reject, id: null, texts: [], streamed: new Set(), imageTools: new Set(), start, baseline: this.tokenUsage?.total || {}, steps: 0, historyStart };
+    const turn = { resolve, reject, id: null, texts: [], streamed: new Set(), imageTools: new Set(), start, baseline: this.tokenUsage?.total || {}, steps: 0, historyStart,
+      toolCalls: 0, refusedCalls: 0, maxTurnsHit: false };
     this.turn = turn;
     try {
       const result = await this.client.request('turn/start', { threadId: this.threadId, input: codexInput(content), model: this.options.model, ...(this.effort ? { effort: this.effort } : {}) });
@@ -255,8 +276,13 @@ export class CodexQuery {
         for (let i = turn.historyStart; i < saved.messages.length; i++) saved.messages[i].nativeTurnId ||= p.turn.id;
         this.history.save(saved);
       }
-      this.push({ type: 'result', subtype: p.turn.status === 'completed' ? 'success' : p.turn.status, is_error: p.turn.status === 'failed',
-        result: p.turn.status === 'failed' ? p.turn.error?.message || 'Codex request failed.' : turn.texts.join('\n\n'), num_turns: turn.steps, duration_ms: Date.now() - turn.start });
+      const duration_ms = Date.now() - turn.start;
+      if (turn.maxTurnsHit) {
+        this.push({ type: 'result', subtype: 'error_max_turns', is_error: true, num_turns: turn.toolCalls, duration_ms });
+      } else {
+        this.push({ type: 'result', subtype: p.turn.status === 'completed' ? 'success' : p.turn.status, is_error: p.turn.status === 'failed',
+          result: p.turn.status === 'failed' ? p.turn.error?.message || 'Codex request failed.' : turn.texts.join('\n\n'), num_turns: turn.steps, duration_ms });
+      }
       turn.resolve();
     }
   }
@@ -266,11 +292,27 @@ export class CodexQuery {
       if (group.matcher && !new RegExp(group.matcher).test(name)) continue;
       for (const hook of group.hooks) {
         const result = await hook({ tool_name: name, tool_input: updated }, id, { signal });
+        if (result?.continue === false) await this.interrupt();
         if (result?.continue === false || result?.hookSpecificOutput?.permissionDecision === 'deny') throw new Error(result.stopReason || result.hookSpecificOutput?.permissionDecisionReason || 'Tool denied.');
         updated = result?.hookSpecificOutput?.updatedInput || updated;
       }
     }
     return updated;
+  }
+  async postHooks(name, input, output, id, signal) {
+    let result = output;
+    for (const group of this.options.hooks?.PostToolUse || []) {
+      if (group.matcher && !new RegExp(group.matcher).test(name)) continue;
+      for (const hook of group.hooks) {
+        const response = await hook({ tool_name: name, tool_input: input, tool_response: result }, id, { signal });
+        const specific = response?.hookSpecificOutput;
+        result = specific?.updatedToolOutput ?? specific?.updatedMCPToolOutput ?? result;
+        if (specific?.additionalContext) result = { ...result,
+          content: [...(result.content || []), { type: 'text', text: specific.additionalContext }] };
+        if (response?.continue === false) await this.interrupt();
+      }
+    }
+    return result;
   }
   async handleRequest(message) {
     const p = message.params;
@@ -284,8 +326,18 @@ export class CodexQuery {
     const name = p.tool === ROUTER ? p.arguments?.name : this.names.get(p.tool) || p.tool;
     let args = p.tool === ROUTER ? p.arguments?.arguments : p.arguments;
     const id = p.callId;
+    const turn = this.turn;
+    let interruptForLimit = false;
     let result;
     try {
+      if (turn && !signal.aborted && this.toolBudget !== Infinity) {
+        if (turn.toolCalls >= this.toolBudget) {
+          interruptForLimit = ++turn.refusedCalls === 3;
+          this.push({ type: 'assistant', message: { id: `tool-${id}`, role: 'assistant', model: this.options.model, content: [{ type: 'tool_use', id, name, input: args }] } }, true);
+          throw new Error(`Tool limit reached for this answer (${this.toolBudget} calls). Answer now from what you have read; say what you could not check.`);
+        }
+        turn.toolCalls++;
+      }
       if (typeof name !== 'string' || !args || typeof args !== 'object') throw new Error('Invalid tool arguments');
       if (this.options.disallowedTools?.includes(name)) throw new Error('Tool unavailable for this role.');
       if (!this.bridge.schemas().some(schema => schema.name === name)) throw new Error(`Tool ${name} is unavailable. Enable its group first.`);
@@ -313,15 +365,18 @@ export class CodexQuery {
       if (signal.aborted) throw new Error('Cancelled.');
       this.push({ type: 'assistant', message: { id: `tool-${id}`, role: 'assistant', model: this.options.model, content: [{ type: 'tool_use', id, name, input: args }] } }, true);
       result = name === 'AskUserQuestion' ? textResult(JSON.stringify(args.answers || {})) : await this.bridge.call(name, args, signal);
+      result = await this.postHooks(name, args, result, id, signal);
       if (name === 'mcp__tools__enable_tools') result.content.push({ type: 'text', text: `Tools callable through ${ROUTER}:\n${JSON.stringify(this.bridge.schemas())}` });
     } catch (error) { result = { ...textResult(error.message), isError: true }; }
     if (this.closed || signal.aborted) return;
+    if (interruptForLimit) turn.maxTurnsHit = true;
     this.push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: result.content, is_error: !!result.isError }] } }, true);
     this.client.write({ id: message.id, result: {
       success: !result.isError,
       contentItems: (result.content || []).flatMap(block => block.type === 'image' ? [{ type: 'inputImage', imageUrl: `data:${block.mimeType};base64,${block.data}` }]
         : block.type === 'text' ? [{ type: 'inputText', text: block.text }] : []),
     } });
+    if (interruptForLimit) await this.interrupt();
   }
   async interrupt() {
     this.minEpoch = this.lastEpoch + 1;

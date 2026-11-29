@@ -32,6 +32,10 @@ test('local locations resolve inside and outside the project without losing spac
   assert.equal(resolve('C:\\Project', 'D:\\Other\\file.txt', true).root, 'D:/Other/');
   assert.equal(resolve('\\\\server\\share\\project', 'src\\file.txt', true).full, '//server/share/project/src/file.txt');
   assert.equal(resolve('/project', 'assets/100%25.txt').full, '/project/assets/100%.txt');
+  assert.equal(fileLinks.resolve('/project', '~/Documents/App/dist/mac-arm64/Model Loom.app', false, '/Users/me').full, '/Users/me/Documents/App/dist/mac-arm64/Model Loom.app', 'a ~/ path opens in the home folder, not under the project');
+  assert.equal(fileLinks.resolve('/project', '~', false, '/Users/me/').full, '/Users/me');
+  assert.equal(fileLinks.resolve('/project', '~/a.txt', false, ''), null, 'no link to a wrong place while the home folder is unknown');
+  assert.equal(fileLinks.resolve('/project', 'src/~backup.js', false, '/Users/me').full, '/project/src/~backup.js');
   assert.equal(fileLinks.resolve('/project', 'javascript:alert(1)'), null);
   assert.equal(fileLinks.resolve('/project', 'bad%00file'), null);
 });

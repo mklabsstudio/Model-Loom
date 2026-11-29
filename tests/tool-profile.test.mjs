@@ -63,6 +63,19 @@ test('failed group connections can be retried', async () => {
   assert.equal(calls, 2);
 });
 
+test('a server rebuilt with more tools is removed before it is added again, since the SDK keeps a registered one', async () => {
+  const updates = [];
+  const access = new ToolAccess({ servers: { multi: 'delegate' }, groups: {
+    image_edit: () => ({ servers: { images: 'edit' }, names: ['mcp__images__edit_image'] }),
+    images: () => ({ servers: { images: 'edit+generate' }, names: ['mcp__images__generate_image'] }),
+  } });
+  access.attach({ setMcpServers: async value => { updates.push(value); return { errors: {} }; } });
+  await access.enable('image_edit');
+  await access.enable('images');
+  assert.deepEqual(updates.map(u => u.images), ['edit', undefined, 'edit+generate']);
+  assert.ok(updates.every(u => u.multi && u.tools));
+});
+
 function workspace(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-profile-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -143,6 +156,198 @@ for (const interrupted of [false, true]) test(`session tool refresh ${interrupte
   assert.equal(imageTurns, 1, 'internal continuation keeps successful image deduplication');
   assert.equal(endedTurns, 1, 'only the final task result ends desktop cursor visibility');
   assert.equal(events.filter(event => event.type === 'result').length, 1, 'no premature completion event');
+  session.close();
+});
+
+// Long reasoning does not pause the turn (73d0ebf): a card offers three answers while the model keeps working.
+// The mock waits for real I/O before its result, as the CLI does, so the answer lands while the turn runs.
+async function runawayReasoning(answer) {
+  let interrupts = 0, complete;
+  const done = new Promise(resolve => { complete = resolve; });
+  const prompts = [];
+  queryFactory = ({ prompt }) => ({
+    close() {},
+    async interrupt() { interrupts++; },
+    async *[Symbol.asyncIterator]() {
+      const user = prompt[Symbol.asyncIterator]();
+      prompts.push((await user.next()).value.message.content);
+      yield { type: 'stream_event', event: { type: 'message_start' } };
+      yield { type: 'stream_event', event: { type: 'content_block_delta',
+        delta: { type: 'thinking_delta', thinking: 'x'.repeat(64001) } } };
+      yield { type: 'stream_event', event: { type: 'content_block_delta',
+        delta: { type: 'thinking_delta', thinking: 'more' } } };
+      await new Promise(resolve => setImmediate(resolve));
+      yield { type: 'result', is_error: false, duration_ms: 5, num_turns: 1 };
+      // Only "shorter steps" continues the same task with a message of Model Loom's own.
+      if (answer !== 1) return;
+      prompts.push((await user.next()).value.message.content);
+      yield { type: 'stream_event', event: { type: 'message_start' } };
+      yield { type: 'stream_event', event: { type: 'content_block_delta',
+        delta: { type: 'thinking_delta', thinking: 'short' } } };
+      yield { type: 'result', is_error: false, duration_ms: 7, num_turns: 2 };
+    },
+  });
+  const events = [];
+  const session = new AgentSession({ id: 'thinking-safety', env: {}, emit(event) {
+    events.push(event);
+    if (event.type === 'question_request') session.answerQuestion(event.requestId, { [event.questions[0].question]: event.questions[0].options[answer].label });
+    if (event.type === 'ended') complete();
+  } });
+  session.send('Work');
+  await done;
+  await new Promise(resolve => setImmediate(resolve));
+  const of = type => events.filter(event => event.type === type);
+  const result = { interrupts, prompts, events, of, session, questions: of('question_request') };
+  session.close();
+  return result;
+}
+
+test('runaway reasoning asks once and offers: no limit, shorter steps, end the turn', async () => {
+  const { questions, of } = await runawayReasoning(0);
+  assert.equal(questions.length, 1, 'one card, not one per delta');
+  assert.deepEqual(questions[0].questions[0].options.map(option => option.label),
+    ['Продовжити без ліміту роздумів', 'Продовжити коротшими кроками', 'Завершити поточний хід']);
+  assert.equal(of('limit_notice').length, 0);
+});
+
+test('runaway reasoning: "no limit" keeps the turn running and lifts the limit for this chat', async () => {
+  const { interrupts, prompts, of, session } = await runawayReasoning(0);
+  assert.equal(interrupts, 0, 'the turn is not stopped');
+  assert.equal(prompts.length, 1, 'no continuation message');
+  assert.equal(of('result').length, 1);
+  assert.equal(session.growthGuard.thinkingUnlimited, true);
+  assert.equal(session.growthGuard.stopped, '');
+});
+
+test('runaway reasoning: "shorter steps" interrupts and resumes the same task as one result', async () => {
+  const { interrupts, prompts, of, session } = await runawayReasoning(1);
+  assert.equal(interrupts, 1);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /Continue the original task/);
+  assert.match(prompts[1], /Продовжити коротшими кроками/);
+  const results = of('result');
+  assert.equal(results.length, 1, 'the paused result is carried into the resumed turn');
+  assert.equal(results[0].duration_ms, 12);
+  assert.equal(results[0].num_turns, 3);
+  assert.ok(!session.growthGuard.thinkingUnlimited, 'the limit stays');
+  assert.equal(of('question_request').length, 1, 'the short second turn does not ask again');
+});
+
+test('runaway reasoning: "end the turn" interrupts without a continuation', async () => {
+  const { interrupts, prompts, of, session } = await runawayReasoning(2);
+  assert.equal(interrupts, 1);
+  assert.equal(prompts.length, 1);
+  assert.equal(of('result').length, 1);
+  assert.ok(!session.growthGuard.thinkingUnlimited);
+});
+
+test('a reasoning card still open when its turn ends is withdrawn; a late answer does not touch the next turn', async () => {
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  let interrupts = 0, release;
+  const prompts = [], events = [];
+  const turn2 = new Promise(resolve => { release = resolve; });
+  queryFactory = ({ prompt }) => ({
+    close() {}, async interrupt() { interrupts++; },
+    async *[Symbol.asyncIterator]() {
+      const user = prompt[Symbol.asyncIterator]();
+      prompts.push((await user.next()).value.message.content);
+      yield { type: 'stream_event', event: { type: 'message_start' } };
+      yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'x'.repeat(64001) } } };
+      yield { type: 'result', is_error: false };                     // the model finished before the user answered
+      prompts.push((await user.next()).value.message.content);
+      yield { type: 'stream_event', event: { type: 'message_start' } };
+      await turn2;
+      yield { type: 'result', is_error: false };
+    },
+  });
+  const session = new AgentSession({ id: 'late-card', env: {}, emit: event => events.push(event) });
+  session.send('Task one');
+  for (let i = 0; i < 10; i++) await tick();
+  const card = events.find(event => event.type === 'question_request');
+  const kinds = events.map(event => event.type);
+  assert.ok(card);
+  assert.ok(kinds.indexOf('question_cancelled') >= 0 && kinds.indexOf('question_cancelled') < kinds.indexOf('result'),
+    'the window closes the card before the turn shows as finished');
+  assert.equal(events.find(event => event.type === 'question_cancelled').requestId, card.requestId);
+  session.send('Second, unrelated message');
+  for (let i = 0; i < 10; i++) await tick();
+  session.answerQuestion(card.requestId, { [card.questions[0].question]: card.questions[0].options[1].label });   // late click
+  for (let i = 0; i < 10; i++) await tick();
+  release();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.equal(interrupts, 0, 'the second turn is not interrupted');
+  assert.deepEqual(prompts, ['Task one', 'Second, unrelated message'], 'no "continue the original task" message');
+  assert.equal(events.filter(event => event.type === 'result').length, 2, 'the second turn shows its result');
+  session.close();
+});
+
+test('a new message withdraws an open reasoning card', async () => {
+  const events = [];
+  queryFactory = ({ prompt }) => ({
+    close() {}, async interrupt() {},
+    async *[Symbol.asyncIterator]() {
+      const user = prompt[Symbol.asyncIterator]();
+      await user.next();
+      yield { type: 'stream_event', event: { type: 'message_start' } };
+      yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'x'.repeat(64001) } } };
+      await user.next();
+    },
+  });
+  const session = new AgentSession({ id: 'new-message', env: {}, emit: event => events.push(event) });
+  session.send('Work');
+  for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.filter(event => event.type === 'question_request').length, 1);
+  session.send('Also check the tests');
+  assert.equal(events.filter(event => event.type === 'question_cancelled').length, 1);
+  assert.equal(session.pendingQuestions.size, 0);
+  session.close();
+});
+
+test('parallel oversized reads wait for one Ask; custom instructions resume and Stop cancels', async () => {
+  let options;
+  const questions = [];
+  queryFactory = request => {
+    options = request.options;
+    return { close() {}, async interrupt() {}, async *[Symbol.asyncIterator]() {} };
+  };
+  const session = new AgentSession({ id: 'read-pause', env: {}, emit: event => {
+    if (event.type === 'question_request') questions.push(event);
+  } });
+  const before = options.hooks.PreToolUse[1].hooks[0];
+  const fill = () => session.growthGuard.recordTool({ tool_name: 'Read', tool_response: { file: { content: 'x'.repeat(120001) } } });
+  fill();
+  let finished = false;
+  const one = before({ tool_name: 'Read' }).then(result => { finished = true; return result; });
+  const two = before({ tool_name: 'Grep' });
+  await Promise.resolve();
+  assert.equal(questions.length, 1);
+  assert.equal(finished, false);
+  session.answerQuestion(questions[0].requestId, { [questions[0].questions[0].question]: 'Перевір тільки потрібний символ' });
+  const results = await Promise.all([one, two]);
+  assert.ok(results.every(result => result.continue !== false));
+  assert.match(results[0].hookSpecificOutput.additionalContext, /Перевір тільки потрібний символ/);
+  fill();
+  const cancelled = before({ tool_name: 'Read' });
+  assert.equal(questions.length, 2);
+  await session.interrupt();
+  assert.equal((await cancelled).continue, false);
+  assert.equal(session.pendingQuestions.size, 0);
+  session.close();
+});
+
+test('every session receives context discipline, a bounded shell setting and output hook', () => {
+  let options;
+  queryFactory = request => {
+    options = request.options;
+    return { close() {}, async *[Symbol.asyncIterator]() {} };
+  };
+  const session = new AgentSession({ id: 'context-policy', env: {}, emit() {}, sdkSettings: { language: 'ukrainian' } });
+  assert.equal(options.settings.bashOutputMaxChars, 6000);
+  assert.equal(options.settings.bashEditDiffEnabled, false);
+  assert.equal(options.settings.language, 'ukrainian');
+  assert.match(options.systemPrompt.append, /3–5 short steps/);
+  assert.match(options.systemPrompt.append, /file transfer or sync/);
+  assert.equal(typeof options.hooks.PostToolUse[0].hooks[0], 'function');
   session.close();
 });
 

@@ -25,14 +25,25 @@ const DEFAULTS = {
   envPresets: [],                      // [{ id, name, envText }]: variables saved once, picked in any folder's Environment
   always: { skills: [], rules: [] },   // ids whose text goes into every session's system prompt
   pinned: [],                          // session ids pinned to the top of the chat list
+  hourlyLimits: true,                  // the chat's ring shows an AI's shortest limit (5-hour) instead of its fullest
+  pinnedFolders: [],                   // folders pinned under Recent in the chat list
   unread: [],                          // saved chats marked unread
   thinking: 'high',                    // default thinking level: low, medium, high, extra
   isolateConfig: false,                // true: sessions use Model Loom's own Claude config folder
   theme: 'system',                     // system, claude-dark, claude-light, code-light, midnight (Settings → Appearance)
   language: 'en',                      // interface language: en or a file in src/renderer/locales
+  autoCloseMin: 10,                    // an open chat not on screen and doing nothing is closed after this many minutes (0: never)
   apiTimeoutMin: 10,                   // how long a chat waits for the model server's answer to one request (API_TIMEOUT_MS)
+  maxThinkingTokens: 31999,            // the most one reply may spend thinking, at any level (MODEL_LOOM_MAX_THINKING)
   claudeCodeChats: 'bottom',           // the Claude Code section of the chat list: 'top' (above your chats) or 'bottom'
   leanTools: true,                     // role-specific built-ins; optional MCP tools load on demand
+  trimColdHistory: true,              // a Claude chat resumed on another model or after 1 h goes with its older steps trimmed
+  viewHistoricalImages: true,          // allow the model to open images from the original chat on demand
+  keepAwake: true,                     // the computer does not go to sleep while a chat is working (lid closed still sleeps)
+  keepAwakeOnBattery: false,           // ...also on battery power
+  autoArchiveDays: 0,                  // a chat with no activity for this many days goes to Archived (0: never)
+  summaryNextSteps: true,              // a finished task ends with a short summary and suggested next steps (new chats)
+  iosSimulator: false,                 // macOS: chats may build, run and check iOS apps in the iOS Simulator (new chats)
   externalContext: [],                // explicitly selected external skills/agents (source paths), for when claudeDefaults is off
   newSkillsInClaude: false,           // true: Settings → Skills creates new skills in Claude Code's ~/.claude/skills, shared with Claude Code
   claudeDefaults: true,               // true: Claude Code's own plugins and skills load as in Claude Code, next to Model Loom's
@@ -71,11 +82,11 @@ export function multiById(settings, id) {
   return (settings.multis || []).find((m) => m.id === id.slice(MULTI_PREFIX.length)) || null;
 }
 
-// The AI whose server runs a chat: for a Multi AI, its lead (the member with Planning, else the first).
+// The AI whose server runs a chat: for a Multi AI, its lead (the member with Leader, else Planner, else the first).
 export function chatProviderId(settings, id) {
   const multi = multiById(settings, id);
   if (!multi) return id;
-  return (multi.members.find((m) => m.roles.includes('planning')) || multi.members[0]).provider;
+  return (multi.members.find((m) => m.roles.includes('leader')) || multi.members.find((m) => m.roles.includes('planning')) || multi.members[0]).provider;
 }
 
 // The default may be a Multi AI ("multi:<id>"): then its lead stands for it where one AI is needed.
@@ -140,10 +151,11 @@ export function saveSettings(next) {
 // Token limits of an AI, all optional: none is "No limit". maxOutput caps each reply, contextWindow the tokens the
 // model sees at once (Claude Code compacts the chat to stay inside), chatBudget what one chat may spend in all
 // (input + output of every request; Model Loom stops the chat there), requestsPerMinute how many model requests
-// go to the server in a minute (Model Loom holds the rest back, pace.js).
+// go to the server in a minute (Model Loom holds the rest back, pace.js). maxThinking overrides Settings → General →
+// Max thinking for this AI (at least 1024 tokens, the API's smallest thinking budget).
 // usageLimit: the tokens all chats with this AI may spend per usagePer usageUnit (hours, days or months), like a
 // plan's session or weekly limit; Model Loom counts them in windows that start with the first request (main.js).
-const LIMIT_NAMES = ['maxOutput', 'contextWindow', 'chatBudget', 'requestsPerMinute', 'requestsPerDay', 'usageLimit'];
+const LIMIT_NAMES = ['maxOutput', 'contextWindow', 'chatBudget', 'requestsPerMinute', 'requestsPerDay', 'usageLimit', 'maxThinking'];
 export const USAGE_UNITS = ['hours', 'days', 'months'];
 const tokenCount = (value) => Math.round(Number(String(value ?? '').replace(/[\s_,]/g, '').replace(/k$/i, '000').replace(/m$/i, '000000')));
 export function cleanLimits(limits) {
@@ -153,6 +165,7 @@ export function cleanLimits(limits) {
     const value = tokenCount(limits[name]);
     if (Number.isFinite(value) && value > 0) clean[name] = value;
   }
+  if (clean.maxThinking < 1024) delete clean.maxThinking;
   // compactPercent: the share of the context window at which a GPT (codex) chat compacts; 1-100, anything else dropped.
   const compactPercent = Math.round(Number(limits.compactPercent));
   if (Number.isFinite(compactPercent) && compactPercent >= 1 && compactPercent <= 100) clean.compactPercent = compactPercent;
@@ -170,6 +183,7 @@ export function cleanLimits(limits) {
 export function limitEnv(limits) {
   const env = {};
   if (limits?.maxOutput) env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(limits.maxOutput);
+  if (limits?.maxThinking) env.MODEL_LOOM_MAX_THINKING = String(limits.maxThinking);
   if (limits?.contextWindow) {
     env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(limits.contextWindow);
     env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(limits.contextWindow);
@@ -201,7 +215,7 @@ export function limitsPrompt(limits) {
   return lines.join('\n');
 }
 
-export function upsertProvider(settings, { id, name, baseUrl, apiKey, model, instructions, format, limits, multiOnly }) {
+export function upsertProvider(settings, { id, name, baseUrl, apiKey, model, instructions, format, limits, multiOnly, dropOldThinking }) {
   const entry = {
     id: id || crypto.randomUUID(),
     name: (name || '').trim(),
@@ -214,9 +228,12 @@ export function upsertProvider(settings, { id, name, baseUrl, apiKey, model, ins
     limits: cleanLimits(limits),
     // An image, video or audio model: it works only as a Multi AI member, not as a chat's own AI.
     multiOnly: !!multiOnly,
+    // A local server's requests carry only the latest step's reasoning (relay.js OLD_THINKING_HEADER).
+    dropOldThinking: !!dropOldThinking && format !== 'openai' && format !== 'codex',
   };
   if (!entry.limits) delete entry.limits;
   if (!entry.multiOnly) delete entry.multiOnly;
+  if (!entry.dropOldThinking) delete entry.dropOldThinking;
   // An endpoint pasted as the address (https://openrouter.ai/api/v1/audio/speech) is kept as the API under it.
   entry.baseUrl = entry.baseUrl.replace(/\/+$/, '').replace(/\/(audio\/(speech|transcriptions|translations)|videos|images\/(generations|edits)|chat\/completions|completions|embeddings|responses|models|messages)$/, '');
   if (!entry.name) throw new Error('Give the AI a name.');
@@ -287,15 +304,20 @@ export function upsertMulti(settings, { id, name, members }) {
         custom: (m.custom || '').trim(),
         rules: [...new Set((m.rules || []).filter((id) => /^[A-Za-z0-9._-]+\.md$/.test(id)))],   // Rules-library files for this AI only
         thinking: ['low', 'medium', 'high', 'extra'].includes(m.thinking) ? m.thinking : '',   // '' follows the chat's thinking
+        // Code planner as an advisor: no plan up front, short answers when the coder asks; it only reads files.
+        ...(m.planMode === 'advisor' && (m.roles || []).includes('code-planning') ? { planMode: 'advisor' } : {}),
       })),
   };
   if (!entry.name) throw new Error('Give the Multi AI a name.');
   if (entry.members.length < 2) throw new Error('Choose at least two AIs.');
   const empty = entry.members.find((m) => !m.roles.length && !m.custom && !m.rules.length);
   if (empty) throw new Error(`Give ${settings.providers.find((p) => p.id === empty.provider).name} a role or custom rules.`);
-  if (entry.members.filter((m) => m.roles.includes('planning')).length > 1) throw new Error('Only one AI can have Planning: it leads the chat.');
-  if (entry.members.filter((m) => m.roles.includes('code-planning')).length > 1) throw new Error('Only one AI can have Code planning.');
-  if (entry.members.filter((m) => m.roles.includes('model3d-planning')).length > 1) throw new Error('Only one AI can have 3D model planning.');
+  if (entry.members.filter((m) => m.roles.includes('planning')).length > 1) throw new Error('Only one AI can be the Planner: it leads the chat.');
+  if (entry.members.filter((m) => m.roles.includes('leader')).length > 1) throw new Error('Only one AI can be the Leader: it leads the chat.');
+  if (entry.members.some((m) => m.roles.includes('leader')) && entry.members.some((m) => m.roles.includes('planning'))) throw new Error('Leader and Planner both lead the chat: choose one of them.');
+  if (entry.members.filter((m) => m.roles.includes('code-planning')).length > 1) throw new Error('Only one AI can be the Code planner.');
+  if (entry.members.filter((m) => m.roles.includes('model3d-planning')).length > 1) throw new Error('Only one AI can be the 3D model planner.');
+  if (entry.members.filter((m) => m.roles.includes('visual-checks')).length > 1) throw new Error('Only one AI can be the Visual checker.');
   const multis = settings.multis || [];
   const exists = multis.some((m) => m.id === entry.id);
   return { settings: { ...settings, multis: exists ? multis.map((m) => (m.id === entry.id ? entry : m)) : [...multis, entry] }, id: entry.id };
@@ -336,6 +358,10 @@ const MODEL_VARS = [
 // takes the key as a bearer token; without one the key is an Anthropic API key. The environment lines
 // win over the fields, except that an AI with a model of its own keeps it: model names in the lines are
 // shared by every AI, and would send a chat on the Coder server to the main server's model.
+export const MAX_THINKING_DEFAULT = 31999;
+// An AI's own Max thinking (Settings → AI → Limits) wins over the general one.
+export const thinkingCapOf = (settings, ai) => ai?.limits?.maxThinking || maxThinkingOf(settings);
+export const maxThinkingOf = (settings) => (Number(settings?.maxThinkingTokens) >= 1024 ? Math.round(Number(settings.maxThinkingTokens)) : MAX_THINKING_DEFAULT);
 export function buildEnv(settings) {
   const env = { ...process.env };
   if (settings.baseUrl) {
@@ -350,6 +376,11 @@ export function buildEnv(settings) {
   // Settings → General → API timeout, 10 minutes as in Claude Code unless changed there. It wins over an
   // API_TIMEOUT_MS among the environment variables (set before the field existed), which Save removes.
   env.API_TIMEOUT_MS = String(Math.round((Number(settings.apiTimeoutMin) > 0 ? Number(settings.apiTimeoutMin) : 10) * 60_000));
+  // Settings → General → Max thinking, 31,999 tokens as in Claude Code unless changed there. It travels as Model Loom's
+  // own variable: Claude Code's MAX_THINKING_TOKENS replaces the budget of every thinking level (Low would think as
+  // much as Extra), so it is dropped, and each level's budget is capped where it is set (sessions.js thinkingOf).
+  env.MODEL_LOOM_MAX_THINKING = String(maxThinkingOf(settings));
+  delete env.MAX_THINKING_TOKENS;
   if (settings.model) for (const name of MODEL_VARS) if (name in vars) env[name] = settings.model;
   return env;
 }

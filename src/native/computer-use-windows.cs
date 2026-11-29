@@ -133,13 +133,18 @@ internal static class ComputerUseWindows {
             if(element.TryGetCurrentPattern(InvokePattern.Pattern,out pattern)) operations.Add("Invoke");
             if(element.TryGetCurrentPattern(SelectionItemPattern.Pattern,out pattern)) operations.Add("Select");
             if(element.TryGetCurrentPattern(TogglePattern.Pattern,out pattern)) operations.Add("Toggle");
+            RangeValuePattern range=element.TryGetCurrentPattern(RangeValuePattern.Pattern,out pattern)?(RangeValuePattern)pattern:null;
+            if(range!=null && !range.Current.IsReadOnly) operations.AddRange(new[]{"Increment","Decrement","SetValue"});
             string value="";
             if(current.IsPassword) value="[secure field]";
             else if(element.TryGetCurrentPattern(ValuePattern.Pattern,out pattern)) value=Limit(((ValuePattern)pattern).Current.Value,1000);
             else if(element.TryGetCurrentPattern(TextPattern.Pattern,out pattern)) value=Limit(((TextPattern)pattern).DocumentRange.GetText(1000),1000);
+            else if(range!=null) value=range.Current.Value.ToString(CultureInfo.InvariantCulture);
             var bounds=current.BoundingRectangle;
-            result.Add(Obj("id",id,"runtimeId",String.Join(".",element.GetRuntimeId()),"role",current.ControlType.ProgrammaticName,"title",Limit(current.Name,500),"description",Limit(current.HelpText,500),"automationId",current.AutomationId,"actions",operations,"value",value,
-                "frame",bounds.IsEmpty || Double.IsInfinity(bounds.Left) || Double.IsNaN(bounds.Left) ? null : Obj("x",bounds.Left-frame.Left,"y",bounds.Top-frame.Top,"width",bounds.Width,"height",bounds.Height)));
+            var item=Obj("id",id,"runtimeId",String.Join(".",element.GetRuntimeId()),"role",current.ControlType.ProgrammaticName,"title",Limit(current.Name,500),"description",Limit(current.HelpText,500),"automationId",current.AutomationId,"actions",operations,"value",value,
+                "frame",bounds.IsEmpty || Double.IsInfinity(bounds.Left) || Double.IsNaN(bounds.Left) ? null : Obj("x",bounds.Left-frame.Left,"y",bounds.Top-frame.Top,"width",bounds.Width,"height",bounds.Height));
+            if(range!=null) { item["min"]=range.Current.Minimum; item["max"]=range.Current.Maximum; }
+            result.Add(item);
             var child=TreeWalker.ControlViewWalker.GetFirstChild(element); int index=0;
             while(child!=null && result.Count<300 && timer.ElapsedMilliseconds<2500) { Walk(child,id+"/"+index,depth+1,frame,result,timer); child=TreeWalker.ControlViewWalker.GetNextSibling(child); index++; }
         } catch(ElementNotAvailableException) {} catch(InvalidOperationException) {} catch(COMException) {}
@@ -177,12 +182,27 @@ internal static class ComputerUseWindows {
     }
     private static void VerifyFocus(Window window) { RequireDesktop(); if(GetAncestor(GetForegroundWindow(),2)!=window.Handle) throw new Exception("Focus changed. No further input was sent. Observe the window again."); }
     private static void Focus(Window window) { BringWindowToTop(window.Handle); SetForegroundWindow(window.Handle); Thread.Sleep(150); VerifyFocus(window); }
-    private static Point Position(Dictionary<string,object> data,Window window) {
-        double x=Num(data,"x"),y=Num(data,"y"),width=Num(data,"imageWidth"),height=Num(data,"imageHeight");
+    // Image pixels to screen pixels, without checking what is under them.
+    private static Point ScreenPoint(Dictionary<string,object> data,Dictionary<string,object> xy,Window window,string keyX="x",string keyY="y") {
+        double x=Num(xy,keyX),y=Num(xy,keyY),width=Num(data,"imageWidth"),height=Num(data,"imageHeight");
         if(width<=0||height<=0||x<0||y<0||x>=width||y>=height) throw new Exception("Coordinates are outside the observed window.");
-        var point=new Point(window.Frame.Left+(int)Math.Round(x*window.Frame.Width/width),window.Frame.Top+(int)Math.Round(y*window.Frame.Height/height));
+        return new Point(window.Frame.Left+(int)Math.Round(x*window.Frame.Width/width),window.Frame.Top+(int)Math.Round(y*window.Frame.Height/height));
+    }
+    private static Point Position(Dictionary<string,object> data,Window window,string keyX="x",string keyY="y") {
+        var point=ScreenPoint(data,data,window,keyX,keyY);
         VerifyFocus(window); if(TopWindow(point,data)!=window.Handle) throw new Exception("Another window covers this point. No input was sent."); return point;
     }
+    private static List<ushort> Modifiers(Dictionary<string,object> data) {
+        var result=new List<ushort>(); object raw; if(!data.TryGetValue("modifiers",out raw) || raw==null) return result;
+        var names=((IEnumerable)raw).Cast<object>().ToArray(); if(names.Length>4) throw new Exception("Invalid modifiers.");
+        foreach(var name in names) {
+            ushort key=(string)name=="SHIFT"?(ushort)16:(string)name=="CTRL"?(ushort)17:(string)name=="ALT"?(ushort)18:(ushort)0;
+            if((string)name=="CMD") throw new Exception("CMD is macOS only; use CTRL on Windows.");
+            if(key==0) throw new Exception("Modifiers must be SHIFT, CTRL or ALT."); if(!result.Contains(key)) result.Add(key);
+        }
+        return result;
+    }
+    private static string Opt(Dictionary<string,object> data,string key,string fallback) { object value; return data.TryGetValue(key,out value)&&value!=null?(string)value:fallback; }
     // The top-level window under a point, past Model Loom's own click-through overlays (the AI cursor and the
     // session notice: WS_EX_TRANSPARENT, so input passes them too). Other windows of that process still cover.
     private static IntPtr TopWindow(Point point,Dictionary<string,object> data) {
@@ -234,14 +254,54 @@ internal static class ComputerUseWindows {
             else if(item.TryGetCurrentPattern(SelectionItemPattern.Pattern,out pattern)) ((SelectionItemPattern)pattern).Select();
             else if(item.TryGetCurrentPattern(TogglePattern.Pattern,out pattern)) ((TogglePattern)pattern).Toggle();
             else throw new Exception("This control has no supported action. Observe again.");
+        } else if(action=="adjust") {
+            var item=Find(AutomationElement.FromHandle(window.Handle),(Dictionary<string,object>)data["element"]); object pattern;
+            if(!item.TryGetCurrentPattern(RangeValuePattern.Pattern,out pattern) || ((RangeValuePattern)pattern).Current.IsReadOnly) throw new Exception("This control has no adjustable value. Observe again.");
+            var range=(RangeValuePattern)pattern; double min=range.Current.Minimum,max=range.Current.Maximum;
+            if(data.ContainsKey("value") && data["value"]!=null) {
+                double target=Num(data,"value"); if(target<min||target>max) throw new Exception("Value is outside "+min.ToString(CultureInfo.InvariantCulture)+"–"+max.ToString(CultureInfo.InvariantCulture)+".");
+                VerifyFocus(window); range.SetValue(target);
+            } else {
+                string step=Opt(data,"step",""); int count=data.ContainsKey("count")&&data["count"]!=null?(int)Num(data,"count"):1;
+                if((step!="increment"&&step!="decrement")||count<1||count>50) throw new Exception("Pass step increment or decrement with count 1–50, or a numeric value.");
+                double change=range.Current.SmallChange>0?range.Current.SmallChange:range.Current.LargeChange>0?range.Current.LargeChange:(max-min)/100;
+                for(int i=0;i<count;i++) { VerifyFocus(window); range.SetValue(Math.Max(min,Math.Min(max,range.Current.Value+(step=="decrement"?-change:change)))); Thread.Sleep(20); }
+            }
         } else {
             RequireReleasedModifiers();
             if(action=="click") {
-                var point=Position(data,window); string button=data.ContainsKey("button")&&data["button"]!=null?(string)data["button"]:"left"; int count=data.ContainsKey("count")&&data["count"]!=null?(int)Num(data,"count"):1;
-                if((button!="left"&&button!="right")||count<1||count>2) throw new Exception("Invalid click.");
-                var input=new List<Input> { Mouse(0xc001,0,point) };
-                for(int i=0;i<count;i++) { input.Add(Mouse(button=="right"?8U:2U,0,point)); input.Add(Mouse(button=="right"?16U:4U,0,point)); }
+                var point=Position(data,window); string button=Opt(data,"button","left"); int count=data.ContainsKey("count")&&data["count"]!=null?(int)Num(data,"count"):1;
+                if((button!="left"&&button!="right"&&button!="middle")||count<1||count>3) throw new Exception("Invalid click.");
+                uint down=button=="right"?8U:button=="middle"?0x20U:2U; var held=Modifiers(data);
+                var input=new List<Input> { Mouse(0xc001,0,point) }; input.AddRange(held.Select(m=>Key(m,false)));
+                for(int i=0;i<count;i++) { input.Add(Mouse(down,0,point)); input.Add(Mouse(down*2,0,point)); }
+                held.Reverse(); input.AddRange(held.Select(m=>Key(m,true)));
                 SendPointer(window,input);
+            } else if(action=="move") {
+                // Hover state follows the real pointer, so this one leaves it at the point.
+                Send(window,new List<Input> { Mouse(0xc001,0,Position(data,window)) });
+            } else if(action=="drag") {
+                // Every point is checked before the button goes down; once it is down, it is always released.
+                var start=Position(data,window); var end=Position(data,window,"toX","toY"); string button=Opt(data,"button","left");
+                if(button!="left"&&button!="right") throw new Exception("Invalid drag button.");
+                var stops=new List<Point>(); object raw; if(data.TryGetValue("via",out raw) && raw!=null) foreach(var xy in ((IEnumerable)raw).Cast<Dictionary<string,object>>()) stops.Add(ScreenPoint(data,xy,window));
+                if(stops.Count>20) throw new Exception("At most 20 via points."); stops.Add(end);
+                uint down=button=="right"?8U:2U; var held=Modifiers(data); Point home; bool hasHome=GetCursorPos(out home);
+                try {
+                    var first=new List<Input> { Mouse(0xc001,0,start) }; first.AddRange(held.Select(m=>Key(m,false))); Send(window,first); Thread.Sleep(30);
+                    Send(window,new List<Input> { Mouse(down,0,start) });
+                    var from=start;
+                    foreach(var stop in stops) {
+                        int steps=Math.Max(1,Math.Min(30,(int)Math.Ceiling(Math.Sqrt(Math.Pow(stop.X-from.X,2)+Math.Pow(stop.Y-from.Y,2))/12)));
+                        for(int i=1;i<=steps;i++) { Send(window,new List<Input> { Mouse(0xc001,0,new Point(from.X+(stop.X-from.X)*i/steps,from.Y+(stop.Y-from.Y)*i/steps)) }); Thread.Sleep(12); }
+                        from=stop;
+                    }
+                    Thread.Sleep(50);
+                } finally {
+                    var last=new List<Input> { Mouse(down*2,0,end) }; held.Reverse(); last.AddRange(held.Select(m=>Key(m,true)));
+                    SendInput((uint)last.Count,last.ToArray(),Marshal.SizeOf(typeof(Input))); Thread.Sleep(50);
+                    if(hasHome) { var back=new[]{ Mouse(0xc001,0,home) }; SendInput(1,back,Marshal.SizeOf(typeof(Input))); }
+                }
             } else if(action=="type") {
                 string value=Str(data,"text"); if(value.Length>4000) throw new Exception("Text exceeds 4000 UTF-16 units.");
                 for(int i=0;i<value.Length;) {
@@ -265,7 +325,9 @@ internal static class ComputerUseWindows {
                 var input=new List<Input> { Mouse(0xc001,0,point) }; if(dy!=0) input.Add(Mouse(0x800,unchecked((uint)-dy),point)); if(dx!=0) input.Add(Mouse(0x1000,unchecked((uint)dx),point)); SendPointer(window,input);
             } else throw new Exception("Unknown input action.");
         }
-        Thread.Sleep(200);
+        // A batch step before the last one: give the app a moment, then the next input; only the last step observes.
+        object observe; if(data.TryGetValue("observe",out observe) && observe is bool && !(bool)observe) { Thread.Sleep(50); return Obj("actionCompleted",true); }
+        Thread.Sleep(100);
         try { return Observe(p,data); }
         catch(Exception error) { return Obj("actionCompleted",true,"message","Input was sent but the window could not be observed: "+error.Message+". Observe again; do not repeat input blindly."); }
     }

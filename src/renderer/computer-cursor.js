@@ -1,5 +1,5 @@
 const cursor = document.getElementById('cursor');
-const actions = new Set(['click', 'press', 'scroll', 'type', 'key']);
+const actions = new Set(['click', 'press', 'scroll', 'type', 'key', 'drag', 'move', 'adjust']);
 window.cursorOverlay = Object.freeze({
   update({ action, phase }) {
     cursor.dataset.action = actions.has(action) ? action : 'click';

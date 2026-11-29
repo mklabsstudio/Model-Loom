@@ -1,5 +1,5 @@
 // Image generation on an AI's own server: POST {baseUrl}/v1/images/generations, the OpenAI images API that
-// Unsloth Studio, LocalAI and OpenAI serve; editing through Unsloth Studio's own API (see editImage). Used for Multi AI members with the Image generation role whose
+// Unsloth Studio, LocalAI and OpenAI serve; editing through Unsloth Studio's own API (see editImage). Used for Multi AI members with the Image generator role whose
 // model draws pictures (Qwen-Image, FLUX…) and cannot take a chat request.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -295,7 +295,7 @@ async function servesImages(source) {
 }
 
 // The generate_image and edit_image tools of a chat. sources() → the AIs with a Base URL ({ id, name, baseUrl, apiKey, model });
-// preferred: ids of the AIs to use first (a Multi AI team's Image generation members).
+// preferred: ids of the AIs to use first (a Multi AI team's Image generator members).
 export class ImageTool {
   // onRequest(source id, ok): each request this tool sent to an image server, when it ends.
   constructor({ cwd, sources, preferred = [], progress, codec, onRequest }) {
@@ -310,7 +310,7 @@ export class ImageTool {
     this.found = null;                 // the AI picked by looking at the servers, kept for the chat
   }
 
-  // An AI known to draw: a team's Image generation member, a model named like an image model, or the one
+  // An AI known to draw: a team's Image generator member, a model named like an image model, or the one
   // whose server said so.
   isImageSource(source) {
     return this.preferred.includes(source.id) || IMAGE_MODEL.test(source.model || '') || source.id === this.found?.id;

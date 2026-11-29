@@ -1,46 +1,48 @@
-# Model Loom 0.2.0
-Released 2026-10-30.
+# Model Loom 0.3.0
+Released 2026-11-29.
 
-Desktop Computer Use: Claude and GPT agents can open and operate approved apps on macOS and Windows, with a visible AI cursor and a per-app approval window.
+Longer tasks without a stop: chats compress inside a turn, old steps can be trimmed when the cache is cold, Multi AI teams get a task queue and progress view, and Computer Use learns drags, sliders and batched input.
 
 ## Added
 
-- **Desktop Computer Use (macOS 14+ and Windows 10/11 x64).** Agents load the `computer` tool group, list running apps, connect to an approved app, and read its window as a screenshot plus its Accessibility / UI Automation tree. They can press accessible controls, click, type Unicode text, send key chords and scroll. Every action needs the latest snapshot and returns a fresh observation; a changed process, stale snapshot, moved window, another foreground window or an obstructed click is refused. It works with Claude and with GPT through the ChatGPT account; no extra API key is needed. A built-in Computer Use skill guides the agent.
-- **Per-app approval window.** Each app needs your approval, also in Allow everything mode: **Allow in this chat** (blue) remembers the app for that chat, including after a restart, until `computer_release` or the chat is deleted; **Allow Once** (gray) lasts for the current task; **Deny** (red), Esc or closing the window refuses. An approval in a chat is shared by the AI members of that chat and never by other chats.
-- **AI cursor and Stop.** A translucent, click-through cursor shows where the agent clicks, scrolls or types and pulses after each action. It stays on screen for the whole task, gliding from action to action, and is hidden from the agent's screenshots. The real pointer stays where you left it on macOS and Windows. Stop with the chat Stop button, **⌘⇧Esc** on macOS, **Ctrl+Alt+Esc** on Windows or Stop Computer Use in the tray menu. Chats share one queue, so desktop actions never overlap.
-- **Session notice.** While a task uses an approved app, a glowing frame outlines every display and a notice at the top of the main display reads "AI is controlling your computer" with the stop shortcut. It is click-through, hidden from screenshots and goes when the task ends or is stopped.
-- **Computer Use in every app language.** The session notice, the approval window and the tray Stop item are translated into all 10 app languages.
-- **3D Multi AI roles.** 3D model planning and 3D model generation roles for Multi AI teams.
-- **Only in Multi AI.** Image, video or audio models can be marked Only in Multi AI: they are hidden from a chat's AI menu and work only as Multi AI members.
-- **Drag to order.** AIs and Multi AIs in Settings are ordered by dragging their handle; the AI menus follow that order.
+- **Chat compression inside a turn.** A chat on a local or OpenAI-compatible server is compacted by the relay from a summary written ahead in the background; other Claude chats are compacted by Claude Code at Model Loom's point. A turn that outgrows the context window is compressed and continued once; a window too small for the instructions and tools says so.
+- **Trim old steps (option).** When the prompt cache is cold, old tool steps are trimmed and the full history stays searchable. Measured on Claude and GPT: 30-50% fewer tokens.
+- **Multi AI team tasks.** A queue, status, staged plans and a progress view. The reviewer checks the coder's own harness and reviews in a fresh session; advisor mode treats the lead's plan as an outline. Built-in browser-verification and short-answers skills.
+- **Computer Use:** drags, hovers, sliders, clicks with modifiers, triple and middle clicks, and several inputs in one batch. The macOS pointer stays in place during drags.
+- **Context safeguards, on by default.** Tool output is capped with the full text saved to a file; runaway reads, reasoning or a second compaction in one turn pause the chat. Max thinking in General settings (31,999 as in Claude Code) with a per-AI override.
+- **Settings → Appearance:** Themes and Text Size (chat text, chat names, section names, folder names) with a live preview.
+- **Settings → Storage:** pick and delete individual chats, largest first; deleted chats go to the Trash in one dated "Model Loom chats" folder.
+- Pinned project folders, a Needs action tag on waiting chats, and the chat ring can show the hourly limit.
+- Search scrolls the sidebar to the chat or folder it opens and has a Folders tab.
 
 ## Changed
 
-- **Steps fold under one row.** Thinking and tool rows between answer texts fold into one "N steps" row that shows the latest step; click it to expand.
-- **Live background tasks.** A finished background task's line appears right away, as it does after reopening the chat; task notes are no longer shown escaped.
-- **Clearer AI labels.** AIs that use a Claude account are labelled Claude Code · Claude account; the Usage tab shows known limits immediately.
-- **File paths in code spans are links.** Paths written in backticks, such as `src/main.js:12`, open the file like other file links.
-- The new-chat AI choice is kept with the draft. While saved chats load, the chat list shows placeholder rows.
-- The time and step count shown after a GPT or tool-continued answer cover the whole task.
+- **Claude Agent SDK 0.3.330** (Claude Code 2.1.330), with SDK compatibility tests (`npm run test:sdk`).
+- A GPT chat moved to Claude carries only what its model was given, built from Codex's own record of the thread; base64 in tool output is left out.
+- Chat compression reads the model's context window before it starts, splits parts the model cannot read and shows progress part by part.
+- Clicking the chat name in the header renames it in place; the chevron opens the chat menu.
+- Collapse-all for Folders, Claude Code and Archived; Archived is split by folder. Multi AI task chats stay out of Recent.
+- Confirmations use the app's own themed dialog. Image, video and audio tools are offered only in Multi AI chats.
+- Shell commands stop together with every process they started.
 
 ## Fixed
 
-- The Diff panel of a chat in a subfolder of a repository shows only that folder's files, with paths from it; images and other binary files are no longer counted as text lines.
+- Thinking levels keep their own budgets again.
+- A question card closes when its turn ends or is stopped, so a late answer cannot act on another turn.
+- macOS Computer Use clicks reach apps again. Local models name chats properly.
+- Team chats made before team links were saved are filed under their lead again.
+- On Windows a thinking reply no longer shifts the chat when the scroll bar appears.
 
 ## Downloads
 
-- **macOS Apple Silicon:** `Model-Loom-0.2.0-mac-arm64.zip`. Extract and copy Model Loom.app to Applications.
-- **Windows x64:** `Model-Loom-Setup-0.2.0.exe`. Run the installer.
+- **macOS Apple Silicon:** `Model-Loom-0.3.0-mac-arm64.zip`. Extract and copy Model Loom.app to Applications.
+- **Windows x64:** `Model-Loom-Setup-0.3.0.exe`. Run the installer.
 - **Checksums:** `SHA256SUMS.txt`.
 
-Fully quit Model Loom before replacing or updating it. On macOS, Computer Use needs **Accessibility** and **Screen Recording** for Model Loom in System Settings → Privacy & Security; the agent can open these prompts with `computer_request_permissions`.
+Fully quit Model Loom before replacing or updating it.
 
 ## Validation
 
-- Syntax checks passed; 212 tests passed and one Windows-only test was skipped on macOS.
-- On macOS, the agent opened Calculator and calculated 10 × 10 = 100 through Computer Use; the new helper typed `12*12=` into Calculator in full and showed 144.
-- In a live macOS run the notice appeared when the task started, the agent pressed 7 × 8 = and read 56, the AI cursor was never hidden across 532 samples, and the cursor and notice disappeared when the task ended. The agent's screenshot did not contain the frame.
-- The approval window and the notice were rendered in Electron in several languages; each button, Esc and closing the window return the expected choice.
-- On Windows the real pointer stayed in place during clicks and scrolls (tested on a Windows 11 PC). The Windows click test through the notice overlay was not completed.
-- Both packages contain version 0.2.0 and the native helper built from the bundled source. macOS signature verification passed.
-- The Windows x64 installer was cross-built on macOS with the bundled Windows Claude, Codex and Computer Use executables.
+- Syntax checks passed; 498 tests passed and one Windows-only test was skipped on macOS.
+- The packaged macOS app passed the preview smoke test (menus, viewer, gallery, keyboard) and reports version 0.3.0; macOS signature verification passed.
+- The Windows x64 installer was cross-built on macOS; the bundled Windows Claude, Codex and Computer Use executables were verified. It was not run on a Windows PC for this release.

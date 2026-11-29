@@ -79,3 +79,44 @@ test('long text, tool inputs and image sources survive transfer', () => {
   assert.ok(items[2].content[0].text.includes(text));
   assert.ok(items[3].content[0].text.includes(text));
 });
+
+test('base64 in text becomes a marker; plain long runs stay', async () => {
+  const { withoutBlobs, cleanMessage } = await import('../src/compress.js');
+  const blob = 'iVBORw0KGgoAAAANSUhEUgAA'.repeat(200);
+  assert.match(withoutBlobs(`{"text": "${blob}"}`), /^\{"text": "\[base64 data, \d+ KB, not shown\]"\}$/);
+  assert.equal(withoutBlobs('A'.repeat(5000)), 'A'.repeat(5000));
+  const [entry] = claudeEntries([{ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c', content: [{ type: 'text', text: blob }] }] } }], { sessionId: 's', cwd: '/p' });
+  assert.match(JSON.stringify(entry.message.content), /base64 data/);
+  assert.ok(cleanMessage(entry, { preserve: true }).length < 200);
+});
+
+test('a GPT chat carries over what its model was given: the Codex rollout', async () => {
+  const { rolloutMessages, findRollout } = await import('../src/transcript.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-rollout-'));
+  const dir = path.join(home, 'sessions', '2026', '10', '31');
+  fs.mkdirSync(dir, { recursive: true });
+  const id = '01a192a7-9fba-7a90-aedd-46c4fd29776c';
+  const file = path.join(dir, `rollout-2026-10-31T17-50-21-${id}.jsonl`);
+  const item = (payload) => JSON.stringify({ type: 'response_item', payload });
+  fs.writeFileSync(file, [
+    item({ type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'You are Codex' }] }),
+    item({ type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>cwd</environment_context>' }] }),
+    item({ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'OLD' }] }),
+    JSON.stringify({ type: 'compacted', payload: { message: 'SUMMARY' } }),
+    item({ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Fix it' }, { type: 'input_image', image_url: 'data:image/png;base64,AAA' }] }),
+    item({ type: 'reasoning', encrypted_content: 'secret' }),
+    item({ type: 'custom_tool_call', name: 'exec', call_id: 'c1', input: 'text(await tools.Read({}))' }),
+    item({ type: 'custom_tool_call_output', call_id: 'c1', output: [{ type: 'input_text', text: 'file body' }] }),
+    item({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done' }] }),
+  ].join('\n'));
+  assert.equal(findRollout(home, id), file);
+  const messages = rolloutMessages(file);
+  const text = JSON.stringify(messages);
+  assert.ok(!/OLD|You are Codex|environment_context|secret/.test(text));
+  assert.deepEqual(messages.map((m) => m.type), ['user', 'assistant', 'user', 'assistant']);
+  assert.match(messages[0].message.content[0].text, /SUMMARY/);
+  assert.deepEqual(messages[0].message.content.at(-1), { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAA' } });
+  assert.match(messages[1].message.content[0].text, /^\[tool call exec\] text\(await/);
+  assert.match(messages[2].message.content[0].text, /^\[tool result\] file body/);
+  assert.equal(claudeEntries(messages, { sessionId: 's', cwd: '/p' }).length, 4);
+});

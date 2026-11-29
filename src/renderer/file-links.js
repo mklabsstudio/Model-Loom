@@ -1,7 +1,15 @@
 // Local Markdown links and the file panel share path resolution and installed-editor actions.
 (() => {
-  function resolve(root, value, windows = navigator.userAgent.includes('Windows')) {
+  // The home folder, for ~/ paths: a link to ~/Documents/x.app went to <project>/~/Documents/x.app.
+  let homeDir = '';
+  window.desk?.envInfo?.().then((info) => { homeDir = info?.home || ''; }).catch(() => {});
+
+  function resolve(root, value, windows = navigator.userAgent.includes('Windows'), home = homeDir) {
     let file = String(value || '');
+    if (/^~(?:[\\/]|$)/.test(file)) {
+      if (!home) return null;
+      file = home.replace(/[\\/]+$/, '') + file.slice(1);
+    }
     if (/^file:\/\//i.test(file)) {
       try { const url = new URL(file); file = (url.hostname ? '//' + url.hostname : '') + url.pathname; } catch { return null; }
       if (windows) file = file.replace(/^\/([a-z]:\/)/i, '$1');

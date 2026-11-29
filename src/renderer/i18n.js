@@ -8,6 +8,11 @@
   try {
     const theme = localStorage.getItem('theme');
     if (theme) document.documentElement.dataset.theme = theme;
+    // The text sizes of Settings → Appearance, the same way: { css variable: px }.
+    for (const [name, px] of Object.entries(JSON.parse(localStorage.getItem('textSizes') || '{}'))) {
+      document.documentElement.style.setProperty(name, `${px}px`);
+      document.documentElement.setAttribute(`data${name.slice(1)}`, '');
+    }
   } catch { /* the settings apply it a moment later */ }
 
   // Each language is a file in locales/ (loaded before this one): its strings by their English text, its
@@ -15,17 +20,24 @@
   const LOCALES = window.I18N_LOCALES || {};
 
   // Text with something variable in it. The order matters: the first that matches wins.
+  // The system's bin a deleted chat goes to, by the names app.js gives it (TRASH there); a locale's patterns get it
+  // as a group and name it in their language.
+  const TRASH_NAME = '(the macOS Trash|the Windows Recycle Bin|the system Trash)';
   const PATTERNS = {
     thought: /^Thought · (\d+) words?$/,
+    replyTo: /^Reply to (.+)$/,
     newSessionIn: /^New session in (.+)$/,
     saved: /^Saved (.+)$/,
     movedKeys: /^Moved from Agent Desk\. Enter the API keys of (.+) again in Settings → AI\.$/,
     movedOk: /^Moved from Agent Desk: your AIs, keys, rules and chats are here\.$/,
     chatsCount: /^(\d+) chats?, (.+)$/,
     cacheCleared: /^Cache cleared: (.+) freed$/,
-    deleteAllChats: /^Delete all Model Loom chats \((.+)\)\? They go to the Trash; chats from Claude Code stay\.$/,
-    chatsTrashed: /^(\d+) chats? moved to the Trash$/,
-    mediaModel: /^A (speech \(text to speech\)|speech recognition|video|image|media) model: give it that role in a Multi AI team, together with a text model for Planning\. Saved\.$/,
+    deleteAllChats: new RegExp(`^Delete all Model Loom chats \\((.+)\\)\\? They go to ${TRASH_NAME} in one folder, "Model Loom chats" with the date; chats from Claude Code stay\\.$`),
+    deleteSomeChats: new RegExp(`^Delete (\\d+) chats?\\?\n\nThey go to ${TRASH_NAME} in one folder, "Model Loom chats" with the date, so they can be put back\\.$`),
+    chatsPicked: /^(\d+) of (\d+), (.+)$/,
+    chatsTrashed: new RegExp(`^(\\d+) chats? moved to ${TRASH_NAME}$`),
+    trashHint: new RegExp(`^Deleted chats go to ${TRASH_NAME} in one folder, "Model Loom chats" with the date, so they can be put back\\. Chats from Claude Code are not deleted\\.$`),
+    mediaModel: /^A (speech \(text to speech\)|speech recognition|video|image|media) model: give it that role in a Multi AI team, together with a text model as the Planner\. Saved\.$/,
     embedding: /^(\S+) is an embedding model: it turns text into vectors and cannot chat\. Pick a chat model in Settings → AI\.( For example: (.+)\.)?$/,
     noChatModel: /^(\S+) has no chat model (\S+)\. Check the name in Settings → AI \(as the server lists it\)\.( For example: (.+)\.)?$/,
     noTools: /^(\S+) does not support tool calls, which an agent needs to read files and run commands; pick a model that lists "tools"\.$/,
@@ -78,7 +90,7 @@
     limitsFrom: /^Limits from (.+)$/,
     limitsReceived: /^Limits received from (.+)$/,
     requestsPerDayLabel: /^(\d+) requests per day$/,
-    planningMoved: /^Planning moved from (.+) to (.+)$/,
+    planningMoved: /^Planner moved from (.+) to (.+)$/,
     resetsOn: /^Resets (.+)$/,
     perPeriod: /^(\S+) per (\d+) (hour|day|month)s?$/,
     usageReached: /^(.+) reached its usage limit: ([\d,]+) of ([\d,]+) tokens per (\d+) (hours|days|months) \(Settings → AI → Limits\)\. It resets (.+); until then pick another AI for this chat in the menu below\.$/,
@@ -86,7 +98,7 @@
     seeAllN: /^See all (\d+)$/,
     connectedCount: /^(\d+) connected$/,
     // confirm() dialogs (window.i18n.t in app.js): the window cannot reach their text otherwise.
-    deleteChat: /^Delete "([\s\S]+)"\?\n\nThe chat file is moved to the Trash, so it can still be restored from there\.$/,
+    deleteChat: new RegExp(`^Delete "([\\s\\S]+)"\\?\\n\\nThe chat file is moved to ${TRASH_NAME}\\. To restore it, .+\\.$`),
     deleteX: /^Delete (.+)\?$/,
     compressOffer: /^This chat has about (\S+) tokens, and (.+) sees (\S+)\. Compress it into a new chat for that AI\?\n\nThe AI summarizes the chat part by part; this chat stays as it is\. Cancel switches this chat as it is\.$/,
     presetExists: /^A preset named (.+) already exists\.$/,

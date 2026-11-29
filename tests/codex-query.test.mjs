@@ -57,14 +57,99 @@ class Runtime extends EventEmitter {
   }
   write(message) { this.responses.push(message); this.pending.get(message.id)?.(message.result); this.pending.delete(message.id); }
 }
-function fixture(t, run, options = {}) {
+function fixture(t, run, options = {}, prompt = 'Hello') {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-query-test-'));
   const history = new CodexHistory(path.join(cwd, 'history'));
   const client = new Runtime(run);
-  const query = new CodexQuery({ prompt: 'Hello', options: { cwd, model: 'gpt-fixture', tools: [], ...options } }, { client, history });
+  const query = new CodexQuery({ prompt, options: { cwd, model: 'gpt-fixture', tools: [], ...options } }, { client, history });
   t.after(() => { query.close(); fs.rmSync(cwd, { recursive: true, force: true }); });
   return { cwd, history, client, query, events: async () => { const result = []; for await (const event of query) result.push(event); return result; } };
 }
+
+test('a string system prompt reaches Codex developer instructions', async t => {
+  const f = fixture(t, undefined, { systemPrompt: 'MARK', tools: ['Read', 'Glob', 'Grep'] });
+  await f.events();
+  assert.equal(f.client.threadParams.developerInstructions.split('\n\n')[0], 'MARK');
+});
+
+const limitMessage = calls => `Tool limit reached for this answer (${calls} calls). Answer now from what you have read; say what you could not check.`;
+
+test('maxTurns reserves one model turn for a normal final answer', async t => {
+  const f = fixture(t, async runtime => {
+    for (let i = 0; i < 3; i++) await runtime.call('Glob', { pattern: '*.txt' });
+  }, { tools: ['Glob'], maxTurns: 3 });
+  const events = await f.events();
+  assert.deepEqual(f.client.responses.map(({ result }) => result.success), [true, true, false]);
+  const { id, result } = f.client.responses.at(-1);
+  assert.deepEqual(result.contentItems, [{ type: 'inputText', text: limitMessage(2) }]);
+  const blocks = events.flatMap(event => event.message?.content || []);
+  assert.ok(blocks.some(block => block.type === 'tool_use' && block.id === id));
+  assert.ok(blocks.some(block => block.type === 'tool_result' && block.tool_use_id === id && block.is_error));
+  assert.equal(events.at(-1).subtype, 'success');
+  assert.equal(events.at(-1).result, 'Hello');
+});
+
+test('three refused calls interrupt the turn and allow a final answer on the same thread', async t => {
+  const f = fixture(t, async runtime => {
+    for (let i = 0; i < 5; i++) await runtime.call('Glob', { pattern: '*.txt' });
+  }, { tools: ['Glob'], maxTurns: 3 });
+  const events = await f.events();
+  assert.deepEqual(f.client.responses.map(({ result }) => result.success), [true, true, false, false, false]);
+  assert.deepEqual(f.client.requests.filter(request => request.method === 'turn/interrupt'), [
+    { method: 'turn/interrupt', params: { threadId: f.client.id, turnId: 'turn-1' } },
+  ]);
+  const final = events.at(-1);
+  assert.equal(final.type, 'result');
+  assert.equal(final.subtype, 'error_max_turns');
+  assert.equal(final.is_error, true);
+  assert.equal(final.num_turns, 2);
+  assert.equal('result' in final, false);
+
+  const client = new Runtime(runtime => runtime.call('Glob', { pattern: '*.txt' }));
+  client.id = f.client.id;
+  const query = new CodexQuery({ prompt: 'Answer now', options: {
+    cwd: f.cwd, model: 'gpt-fixture', resume: final.session_id, tools: [], maxTurns: 1,
+  } }, { client, history: f.history });
+  t.after(() => query.close());
+  const resumed = [];
+  for await (const event of query) resumed.push(event);
+  assert.equal(client.requests[0].method, 'thread/resume');
+  assert.equal(client.requests[0].params.threadId, f.client.id);
+  assert.deepEqual(resumed.find(event => event.subtype === 'init').tools, []);
+  assert.deepEqual(client.responses[0].result, {
+    success: false, contentItems: [{ type: 'inputText', text: limitMessage(0) }],
+  });
+  assert.equal(resumed.at(-1).session_id, final.session_id);
+  assert.equal(resumed.at(-1).subtype, 'success');
+  assert.equal(resumed.at(-1).result, 'Hello');
+});
+
+test('a new user turn gets a fresh tool budget', async t => {
+  const prompt = new MessageQueue();
+  t.after(() => prompt.close());
+  const f = fixture(t, async runtime => {
+    for (let i = 0; i < 3; i++) await runtime.call('Glob', { pattern: '*.txt' });
+  }, { tools: ['Glob'], maxTurns: 3 }, prompt);
+  const results = [];
+  prompt.push({ message: { content: 'First task' }, loomEpoch: 0 });
+  for await (const event of f.query) {
+    if (event.type !== 'result') continue;
+    results.push(event.subtype);
+    if (results.length === 1) prompt.push({ message: { content: 'Second task' }, loomEpoch: 0 });
+    else prompt.close();
+  }
+  assert.deepEqual(results, ['success', 'success']);
+  assert.deepEqual(f.client.responses.map(({ result }) => result.success), [true, true, false, true, true, false]);
+});
+
+test('omitting maxTurns allows all ten calls', async t => {
+  const f = fixture(t, async runtime => {
+    for (let i = 0; i < 10; i++) await runtime.call('Glob', { pattern: '*.txt' });
+  }, { tools: ['Glob'] });
+  const events = await f.events();
+  assert.deepEqual(f.client.responses.map(({ result }) => result.success), Array(10).fill(true));
+  assert.equal(events.at(-1).subtype, 'success');
+});
 
 test('native threads stream SDK-compatible messages, persist history, and report measured usage', async t => {
   const f = fixture(t);
@@ -87,6 +172,17 @@ test('native threads stream SDK-compatible messages, persist history, and report
   assert.equal(usage.percentage, 13);
   assert.equal(usage.isAutoCompactEnabled, true);
   assert.equal(usage.autoCompactThreshold, 800, '80% of the 1000-token window');
+});
+
+test('every message the window can fork at is a saved one with its Codex turn', async t => {
+  const f = fixture(t);
+  const events = await f.events();
+  const saved = f.history.read(events.find(e => e.type === 'system').session_id);
+  const ids = new Map(saved.messages.map(m => [m.uuid, m]));
+  const usage = events.find(e => e.message?.id?.startsWith('codex-usage-'));
+  assert.ok(usage, 'the turn reports its usage');
+  assert.equal(usage.uuid, undefined, 'the unsaved usage message names no fork point');
+  for (const e of events.filter(e => e.uuid)) assert.ok(ids.get(e.uuid)?.nativeTurnId, `${e.type} ${e.uuid} is saved with its turn`);
 });
 
 test('over-limit GPT usage never requests native compaction from the application', async t => {
@@ -142,6 +238,32 @@ test('full access executes tools but still enforces role hooks', async t => {
   assert.equal(response.success, false);
   assert.match(response.contentItems[0].text, /Delegate/);
   assert.equal(fs.existsSync(path.join(f.cwd, 'code.js')), false);
+});
+
+test('post-tool guard warnings reach Codex through the tool result', async t => {
+  let answer;
+  const f = fixture(t, async client => {
+    answer = await client.call('Read', { file_path: 'sample.txt' });
+  }, { tools: ['Read'], hooks: { PostToolUse: [{ hooks: [async input => {
+    assert.equal(input.tool_name, 'Read');
+    assert.match(input.tool_response.content[0].text, /sample/);
+    return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'Use targeted reads next.' } };
+  }] }] } });
+  fs.writeFileSync(path.join(f.cwd, 'sample.txt'), 'sample');
+  await f.events();
+  assert.match(answer.contentItems.at(-1).text, /targeted reads/);
+});
+
+test('a hard pre-tool safeguard interrupts Codex instead of returning an endlessly retried tool error', async t => {
+  const f = fixture(t, async client => {
+    await client.call('Write', { file_path: 'blocked.txt', content: 'must not run' });
+  }, { tools: ['Write'], permissionMode: 'bypassPermissions', hooks: {
+    PreToolUse: [{ hooks: [async () => ({ continue: false, stopReason: 'Context safeguard' })] }],
+  } });
+  const events = await f.events();
+  assert.ok(f.client.requests.some(request => request.method === 'turn/interrupt'));
+  assert.equal(events.at(-1).subtype, 'interrupted');
+  assert.equal(fs.existsSync(path.join(f.cwd, 'blocked.txt')), false);
 });
 
 test('a turn counts its tool calls as steps, as the reloaded chat does', async t => {

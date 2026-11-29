@@ -7,12 +7,12 @@ export function roleTools(member, { lead = false, delegatedCode = false, agents 
   const custom = !!member?.custom?.trim();
   const tools = new Set(['Read', 'Glob', 'Grep', 'Skill']);
   if (lead) tools.add('AskUserQuestion');
-  if (custom || roles.some(r => ['code', 'design', 'model3d', 'testing', 'testing-noshot'].includes(r))) {
+  if (custom || roles.some(r => ['leader', 'code', 'design', 'model3d', 'testing', 'testing-noshot'].includes(r))) {
     for (const name of ['Write', 'Edit', 'Bash']) tools.add(name);
   } else if (roles.some(r => ['text', 'docs'].includes(r)) && !delegatedCode) {
     for (const name of ['Write', 'Edit']) tools.add(name);
   }
-  if (custom || roles.includes('research')) for (const name of ['WebSearch', 'WebFetch']) tools.add(name);
+  if (custom || roles.includes('research') || roles.includes('leader')) for (const name of ['WebSearch', 'WebFetch']) tools.add(name);
   if (agents && !member) tools.add('Agent');
   return [...tools];
 }
@@ -22,7 +22,8 @@ const MATCH = {
   images: /image|logo|png|illustrat|зображ|логотип|лого|картин|намал|изображ|рисунок/i,
   // A change to a picture that exists: edit, inpaint, outpaint, upscale, reference.
   image_edit: /\bedit|redraw|brighter|darker|remove (?:the )?background|upscale|inpaint|outpaint|змін|прибер|замін|яскрав|світліш|темніш|збільш|розшир|редаг|перемал|измен|убер|замен|ярче|светлее|темнее|увелич|перерис/i,
-  browser: /browser|localhost|https?:\/\/|браузер|відкрий.*(?:сайт|сторін)|открой.*(?:сайт|страниц)/i,
+  // A task that names a page file or screenshots gets page_check without an extra round trip.
+  browser: /browser|localhost|https?:\/\/|screenshot|скріншот|скриншот|\.html?\b|canvas|page_check|браузер|відкрий.*(?:сайт|сторін)|открой.*(?:сайт|страниц)/i,
   video: /video|відео|видео|\.mp4\b/i,
   speech: /speech|voice|озвуч|голос|\.mp3\b/i,
   transcription: /transcri|розшифр|расшифр|субтитр/i,
@@ -68,8 +69,15 @@ export class ToolAccess {
         const { servers, names, commit } = await this.groups[group]();
         const next = { ...this.servers, ...servers };
         if (!this.query) throw new Error('The session is not ready yet.');
+        // The SDK keeps an already registered server and ignores a new instance under its name, so a server a group
+        // rebuilds with more tools (images: edit_image, then generate_image) goes away first and comes back with them.
+        const rebuilt = Object.keys(servers).filter(name => this.servers[name] && this.servers[name] !== servers[name]);
+        if (rebuilt.length) await this.query.setMcpServers(Object.fromEntries(Object.entries(this.servers).filter(([name]) => !rebuilt.includes(name))));
         const result = await this.query.setMcpServers(next);
-        if (Object.keys(result.errors || {}).length) throw new Error(`Could not load ${group}: ${JSON.stringify(result.errors)}`);
+        if (Object.keys(result.errors || {}).length) {
+          if (rebuilt.length) await this.query.setMcpServers(this.servers);
+          throw new Error(`Could not load ${group}: ${JSON.stringify(result.errors)}`);
+        }
         commit?.();
         this.servers = next;
         this.enabled.add(group);

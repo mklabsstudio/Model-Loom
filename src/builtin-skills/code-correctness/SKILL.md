@@ -22,4 +22,8 @@ Use this for changes where "it compiles" proves little. Skip it for text, stylin
 
 A command that might hang: run it with a time limit, `python3 <this skill's folder>/scripts/run_bounded.py --seconds 60 -- <program> <args>` (`python` on Windows). Exit code 124 means it hit the limit.
 
+Before implementing several modules around a library, run a tiny probe of its real API and units. For browser scenarios validate the live state probe before any long wait; use the browser-verification skill's shared harness when the project has no existing fixture. Verify one representative render/lighting transform at desktop/mobile and DPR 1/2 before expanding artwork. A browser backend change changes the measurement environment, not the application's performance.
+
+Use fast targeted checks while implementing. Preserve final acceptance checks; run slow journeys at integration and after relevant changes or failures, not after unrelated text/style edits.
+
 Report what you checked and how, and what you could not check (for example a real device).

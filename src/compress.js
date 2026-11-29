@@ -1,8 +1,9 @@
 // Compresses a long chat for an AI with a smaller context window (a local model that cannot take a 1M-token chat).
 // Claude Code's own /compact asks the model to summarize the whole chat in one request, which such a model cannot
-// read. Here the chat is read in parts instead: thinking is dropped and images represented by markers; text and
-// tool output are read in full, part by part, each request carrying the summary so far and the next part. The last
-// turns stay word for word. The result goes into a fork of the chat in Claude Code's own compaction format (a
+// read. Here the chat is read in parts instead: thinking is dropped and images represented by markers; what the user
+// and the agent wrote is read in full, tool calls and their output shortened (a file written whole can be read again,
+// and with it the parts were half as many: a 15-minute compression on a local model), part by part, each request
+// carrying the summary so far and the next part. The last turns stay word for word. The result goes into a fork of the chat in Claude Code's own compaction format (a
 // compact_boundary line and a summary message), so a resumed chat starts from the summary while the whole history
 // stays in the file and in the window.
 import crypto from 'node:crypto';
@@ -83,9 +84,9 @@ function rawTokens(entry) {
     else if (block.type === 'tool_result' && Array.isArray(block.content)) {
       for (const part of block.content) {
         if (part.type === 'image') images++;
-        else chars += JSON.stringify(part).length;
+        else chars += withoutBlobs(JSON.stringify(part)).length;
       }
-    } else chars += JSON.stringify(block).length;
+    } else chars += withoutBlobs(JSON.stringify(block)).length;
   }
   return tokensOf(chars) + images * IMAGE_TOKENS;
 }
@@ -97,23 +98,31 @@ const cut = (text, max) => {
   const lines = text.slice(head, text.length - tail).split('\n').length;
   return `${text.slice(0, head)}\n[… ${lines} lines cut …]\n${text.slice(text.length - tail)}`;
 };
+// Base64 data in text (a screenshot or file a tool read as text) means nothing to a model as text, yet it takes most of
+// a chat's size: a 1.5 MB screenshot is half a million estimated tokens. The model saw such data as an image or not at
+// all, so it becomes a marker that keeps its size.
+const BLOB = /[A-Za-z0-9+/]{2000,}={0,2}/g;
+export const withoutBlobs = (text) => (text.length < 2000 ? text
+  : text.replace(BLOB, (data) => (/[a-z]/.test(data) && /[A-Z]/.test(data) && /[0-9]/.test(data)
+    ? `[base64 data, ${Math.max(1, Math.round(data.length * 0.75 / 1024))} KB, not shown]` : data)));
 const resultText = (content) => (typeof content === 'string' ? content
   : (content || []).map((p) => (p.type === 'text' ? p.text : p.type === 'image' ? '[image]' : '')).join('\n'));
 // Long strings in a tool call (a file written whole, an edit's old and new text) are cut; paths and commands stay.
 const toolInput = (input) => cut(JSON.stringify(input, (key, value) => (typeof value === 'string' && value.length > 400 ? cut(value, 400) : value)), TOOL_INPUT_MAX);
 
 // One message as plain text for the summarizing model, without thinking, images and most of the tool output.
-export function cleanMessage(entry, { preserve = false } = {}) {
+// preserve keeps text whole; fullTools (preserve by default) also the tool calls and their output.
+export function cleanMessage(entry, { preserve = false, fullTools = preserve } = {}) {
   if (entry.isMeta || (entry.type !== 'user' && entry.type !== 'assistant')) return '';
   const parts = [];
   for (const block of blocksOf(entry)) {
     if (block.type === 'text') {
       const text = block.text.trim();
       if (!text || (entry.type === 'user' && /^<(system-reminder|local-command|command-)/.test(text) && !text.startsWith('<command-name>'))) continue;
-      parts.push(preserve ? text : cut(text, TEXT_MAX));
+      parts.push(preserve ? withoutBlobs(text) : cut(withoutBlobs(text), TEXT_MAX));
     } else if (block.type === 'image') parts.push('[image]');
-    else if (block.type === 'tool_use') parts.push(`[tool call ${block.name}] ${preserve ? JSON.stringify(block.input) : toolInput(block.input)}`);
-    else if (block.type === 'tool_result') parts.push(`[tool result${block.is_error ? ', error' : ''}] ${preserve ? resultText(block.content).trim() : cut(resultText(block.content).trim(), TOOL_RESULT_MAX)}`);
+    else if (block.type === 'tool_use') parts.push(`[tool call ${block.name}] ${fullTools ? withoutBlobs(JSON.stringify(block.input)) : toolInput(block.input)}`);
+    else if (block.type === 'tool_result') parts.push(`[tool result${block.is_error ? ', error' : ''}] ${fullTools ? withoutBlobs(resultText(block.content).trim()) : cut(withoutBlobs(resultText(block.content).trim()), TOOL_RESULT_MAX)}`);
   }
   if (!parts.length) return '';
   const who = entry.isCompactSummary ? 'earlier summary' : entry.type === 'user' ? (parts[0].startsWith('[tool result') ? 'tool' : 'user') : 'assistant';
@@ -140,23 +149,29 @@ export function facts(chain) {
 }
 
 // The budgets, in tokens, for a target window (where the chat goes on) and a compressor window (who summarizes).
-export function budgets(targetWindow, compressorWindow = targetWindow) {
+// maxPart caps a part's tokens: a local server reads a part of its whole window for half an hour, past its timeout.
+export function budgets(targetWindow, compressorWindow = targetWindow, maxPart = Infinity) {
   const summary = Math.min(SUMMARY_MAX, Math.round(targetWindow * SUMMARY_SHARE));
   const tail = Math.round(targetWindow * TAIL_SHARE);
   const output = Math.round(summary * 1.3);
-  const chunk = Math.floor(compressorWindow * MARGIN - summary - output - PROMPT_TOKENS);
+  const chunk = Math.min(maxPart, Math.floor(compressorWindow * MARGIN - summary - output - PROMPT_TOKENS));
   return { summary, tail, output, chunk };
 }
 
-// The kept tail: the newest turns that fit, starting at a prompt so no tool call is split from its result.
+// The kept tail: the newest turns that fit, starting at a prompt so no tool call is split from its result. A task
+// longer than the tail (a Multi AI member's: one prompt, hundreds of steps) has no prompt there; the tail then starts
+// at a step of the agent's (its first entry after a tool result), else the task in progress went into the summary whole.
 export function splitTail(chain, tailBudget) {
   let used = 0;
   let start = chain.length;
+  let step = chain.length;
   for (let i = chain.length - 1; i >= 0; i--) {
     used += rawTokens(chain[i]);
     if (used > tailBudget) break;
     if (isPrompt(chain[i])) start = i;
+    if (chain[i].type === 'assistant' && chain[i - 1]?.type === 'user') step = i;
   }
+  if (start === chain.length) start = step;
   return { head: chain.slice(0, start), tail: chain.slice(start).filter((e) => e.type !== 'system') };
 }
 
@@ -207,20 +222,72 @@ function prompt(summary, part, index, total, maxTokens) {
 // Strips a reasoning model's thinking from its answer.
 const answerText = (text) => text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/^[\s\S]*<\/think>/, '').trim();
 
+// A part larger than the model can read: the character estimate runs low for dense text (Cyrillic, JSON), so the
+// part is split in two and both halves are read instead.
+export const TOO_LONG = /prompt is too long|too many (input )?tokens|context.?(length|window)|maximum context|input is too long|exceeds? the (available |model'?s? )?(context|maximum)|reduce the length/i;
+// Errors that pass: a busy or restarting server, a rate limit, a dropped connection.
+const TRANSIENT = /overloaded|rate.?limit|too many requests|\b(429|500|502|503|529)\b|ECONNRESET|ECONNREFUSED|socket hang up|fetch failed|network/i;
+// A part the server did not answer in time: asked again it takes as long again, so it is read in halves instead.
+const TIMED_OUT = /timed? ?out|timeout|\b(408|504)\b|aborted due to timeout/i;
+const SMALLEST_PART = 4000;        // characters: a part this small that is still too long is the model's limit, not ours
+
+const wait = (ms, signal) => new Promise((resolve, reject) => {
+  const timer = setTimeout(resolve, ms);
+  signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+});
+
+// Halves at a message or line break near the middle, so no message is cut mid-line when it can be helped.
+function halves(part) {
+  const middle = Math.floor(part.length / 2);
+  const at = [part.lastIndexOf('\n\n### ', middle), part.lastIndexOf('\n', middle)].find((i) => i > part.length / 4) ?? middle;
+  return [part.slice(0, at), part.slice(at).replace(/^\n+/, '')];
+}
+
+// What the user asked in a part, for when the model gives no summary of it at all.
+const userLines = (part) => part.split(/\n(?=### )/).filter((m) => m.startsWith('### user')).map((m) => cut(m.replace(/^### user\n/, '').trim(), 600));
+
 // Summarizes `chain` with `ask({ system, prompt, maxTokens, signal })` → text. onProgress({ step, total }).
-export async function summarize(chain, { targetWindow, compressorWindow, ask, onProgress, signal }) {
-  const plan = budgets(targetWindow, compressorWindow);
+// Every part is read: one too long for the model is split, a passing error is retried, and an empty answer is
+// asked again with more room before the user's own requests of that part stand in for its summary.
+// keepTail: false summarizes the whole chain (the caller keeps its own tail).
+export async function summarize(chain, { targetWindow, compressorWindow, maxPart, ask, onProgress, signal, retryDelays = [2000, 6000, 15000], keepTail = true }) {
+  const plan = budgets(targetWindow, compressorWindow, maxPart);
   if (plan.chunk < 2000) throw new Error('The compressing AI\'s context window is too small for this target.');
-  const { head, tail } = splitTail(chain, plan.tail);
-  const texts = head.map((entry) => cleanMessage(entry, { preserve: true })).filter(Boolean);
+  const { head, tail } = keepTail ? splitTail(chain, plan.tail) : { head: chain, tail: [] };
+  const texts = head.map((entry) => cleanMessage(entry, { preserve: true, fullTools: false })).filter(Boolean);
   const parts = chunks(texts, plan.chunk);
+  const summaryChars = Math.round(plan.summary * 1.5 * 3);
   let summary = '';
+  const request = async (part, index, maxTokens) => {
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
+      try {
+        return answerText(await ask({ system: SYSTEM, prompt: prompt(summary, part, index, parts.length, plan.summary), maxTokens, signal }));
+      } catch (error) {
+        if (signal?.aborted || TOO_LONG.test(error.message) || TIMED_OUT.test(error.message) || !TRANSIENT.test(error.message) || attempt >= retryDelays.length) throw error;
+        await wait(retryDelays[attempt], signal);
+      }
+    }
+  };
   for (let i = 0; i < parts.length; i++) {
     signal?.throwIfAborted();
     onProgress?.({ step: i + 1, total: parts.length });
-    const answer = answerText(await ask({ system: SYSTEM, prompt: prompt(summary, parts[i], i, parts.length, plan.summary), maxTokens: plan.output, signal }));
-    if (!answer) throw new Error(`The AI gave an empty summary for part ${i + 1} of ${parts.length}.`);
-    summary = answer;
+    let answer;
+    try {
+      answer = await request(parts[i], i, plan.output);
+      if (!answer) answer = await request(parts[i], i, plan.output * 2);
+    } catch (error) {
+      if (signal?.aborted || !(TOO_LONG.test(error.message) || TIMED_OUT.test(error.message)) || parts[i].length <= SMALLEST_PART) throw error;
+      parts.splice(i, 1, ...halves(parts[i]));
+      i--;
+      continue;
+    }
+    if (!answer) {
+      const asked = userLines(parts[i]);
+      answer = [summary, asked.length && `User messages in part ${i + 1} (the AI gave no summary of it):\n${asked.map((line) => `- ${line}`).join('\n')}`].filter(Boolean).join('\n\n');
+    }
+    // A model that ignores the length asked for would push the chat past its window.
+    summary = cut(answer, summaryChars);
   }
   return { summary, head, tail, parts: parts.length, headTokens: tokensOf(texts.join('\n\n').length) };
 }
@@ -233,7 +300,7 @@ export function summaryMessage({ summary, facts: f, transcript, keptTail }) {
   ];
   if (f.tools.length) lines.push(`<tools-used-before-summary>${f.tools.join(', ')}</tools-used-before-summary>`);
   lines.push('Summary:', summary || '(The earlier part of the conversation had nothing to summarize.)');
-  if (f.edited.length) lines.push('', `Files edited before the summary: ${f.edited.join(', ')}`);
+  if (f.edited.length) lines.push('', `Files edited before the summary: ${f.edited.slice(-60).join(', ')}`);
   if (f.read.length) lines.push(`Files read before the summary: ${f.read.join(', ')}`);
   lines.push(
     '',
@@ -276,12 +343,12 @@ export function appendCompaction(file, { chain, tail, text, preTokens, postToken
 }
 
 // The whole compression of one chat file (a fork made for it). Returns the token counts before and after.
-export async function compressFile(file, { transcript, targetWindow, compressorWindow, ask, onProgress, signal }) {
+export async function compressFile(file, { transcript, targetWindow, compressorWindow, maxPart, ask, onProgress, signal, retryDelays }) {
   const started = Date.now();
   const chain = activeChain(readChat(file));
   if (!chain.length) throw new Error('The chat has no messages.');
   const preTokens = chain.reduce((sum, e) => sum + rawTokens(e), 0);
-  const { summary, head, tail, parts } = await summarize(chain, { targetWindow, compressorWindow, ask, onProgress, signal });
+  const { summary, head, tail, parts } = await summarize(chain, { targetWindow, compressorWindow, maxPart, ask, onProgress, signal, retryDelays });
   signal?.throwIfAborted();
   const text = summaryMessage({ summary, facts: facts(head), transcript, keptTail: tail.length > 0 });
   const postTokens = tokensOf(text.length) + tail.reduce((sum, e) => sum + rawTokens(e), 0);

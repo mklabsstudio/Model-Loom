@@ -24,10 +24,23 @@ All input calls require `targetId` and the **latest `snapshot` token** from that
 Choose the action grounded in the current observation:
 
 - `mcp__computer__computer_press`: pass an observed `elementId` when that element supports `AXPress`, `Invoke`, `Select` or `Toggle`. Prefer this over guessing a coordinate.
-- `mcp__computer__computer_click`: pass `x`, `y` in the returned **image's pixels**, with origin at its top left. These are not global screen coordinates or Accessibility frame coordinates. Optional `button` is `left` or `right`, and `count` is 1 or 2.
+- `mcp__computer__computer_click`: pass `x`, `y` in the returned **image's pixels**, with origin at its top left. These are not global screen coordinates or Accessibility frame coordinates. Optional `button` is `left`, `right` or `middle`; `count` is 1, 2 or 3 (3 selects a line or paragraph); `modifiers` such as `["SHIFT"]` or `["CMD"]` (CMD is macOS only, use CTRL on Windows) make a Shift-, Cmd-, Ctrl- or Alt-click.
 - `mcp__computer__computer_type`: first focus the intended field, then send `text` (1–4000 characters). Typing does not submit; observe the field and submit separately when the task calls for it.
 - `mcp__computer__computer_key`: send one key or chord as `keys`, for example `["CMD","A"]` on macOS, `["CTRL","A"]` on Windows, `["ENTER"]` or `["SHIFT","TAB"]`. Windows system-switching chords are refused.
 - `mcp__computer__computer_scroll`: pass image-pixel `x`, `y` over the intended scroll area, `deltaY`, and optional `deltaX`. Positive means down/right. macOS uses pixels; Windows uses wheel units (120 per notch). Each delta is limited to −2000…2000. Check the returned view before scrolling again.
+- `mcp__computer__computer_adjust`: change a slider, stepper or other adjustable element by `elementId` without dragging - `step` `increment` or `decrement` (optional `count` 1–50), or an exact numeric `value` within the element's `min`…`max`. Elements that allow it list `AXIncrement`/`AXDecrement` (macOS) or `Increment`/`Decrement`/`SetValue` (Windows). Prefer this over dragging a slider.
+- `mcp__computer__computer_drag`: one atomic press-move-release gesture from `x`, `y` to `toX`, `toY`, with optional `via` points (up to 20) for a path, `button` and `modifiers`. Use it for canvases, selection boxes, reordering, splitters and sliders without an adjustable element. All points must be inside the observed window; on macOS the user's real pointer does not move, and the AI cursor shows the path.
+- `mcp__computer__computer_batch`: several of the inputs above in one call, as `actions` (1–20 steps, each `{ "action": "click", ... }` with that tool's arguments). All steps are checked against the latest observation before any input, run in order, stop at the first failure (the error names the step), and only the final window is returned. Use it whenever the next few targets are already visible and will stay put - click a field, type, press ENTER; fill several fields; a menu shortcut then typing. Do not batch a step whose target appears only after an earlier step (a dialog, a menu that opens, a new page): end the batch there and look.
+- `mcp__computer__computer_move`: hover at `x`, `y` to reveal hover menus or highlights (web pages, canvases, views that follow mouse moves). It does not click. On macOS the user's real pointer does not move, so native tooltips and title-bar buttons may not react; prefer `computer_observe` and Accessibility elements over hover there.
+
+### Work fast
+
+Each tool call is a full model turn with a new screenshot, so the number of calls is what makes desktop work slow. Fewer, surer calls:
+
+- Plan from one observation: when several targets are visible, send them as one `computer_batch` instead of one call each.
+- Prefer `elementId` actions (`press`, `adjust`) and keyboard input (`type`, `key` chords and shortcuts such as `["CMD","L"]`, `["TAB"]`) over finding coordinates; they do not miss and need no extra look.
+- Every action already returns the updated window: do not call `computer_observe` after an action just to check it.
+- Use `adjust` with an exact `value` instead of several steps or a drag; type into a field instead of clicking spinner arrows.
 
 Do not guess what an unseen screenshot contains. If the configured model cannot receive screenshot output, hand off to an image-capable member if available, or report the capability needed. A successful input dispatch alone does not prove the intended result: verify the visible/accessible state before reporting completion.
 

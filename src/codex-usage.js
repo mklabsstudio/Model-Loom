@@ -26,6 +26,7 @@ export function codexUsageReport(data, plan = '') {
       windows.push({
         sharedWindow: `codex:${id}:${slot}`,
         label: id === 'codex' ? label : `${name} · ${label}`,
+        ...(finite(quota.windowDurationMins) && quota.windowDurationMins > 0 ? { minutes: quota.windowDurationMins } : {}),
         percent: Math.max(0, Math.min(100, Math.round(quota.usedPercent))),
         resetsAt: finite(quota.resetsAt) && quota.resetsAt > 0 ? quota.resetsAt * 1000 : 0,
       });

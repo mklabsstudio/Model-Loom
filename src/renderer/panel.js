@@ -41,10 +41,10 @@
     placeBrowser();
   }
 
-  function showPane() {
+  function showPane(fetchChanges = true) {
     if (panel.pane === 'overview') renderOverview();
     if (panel.pane === 'terminal') ensureTerminal();
-    if (panel.pane === 'changes') renderChanges();
+    if (panel.pane === 'changes') renderChanges(fetchChanges);
     if (panel.pane === 'files') panel.filesRender = renderFiles();
   }
 
@@ -240,6 +240,8 @@
   // ---------------------------------------------------------------- changes
 
   let changesTimer = null;
+  let changesSequence = 0;
+  const changesCache = new Map();
   let selectedChange = null;
   // Per folder: what the changes are compared with. Not set = all changes vs the default branch, '' = uncommitted.
   const compareBase = new Map();
@@ -248,22 +250,37 @@
   const viewedKey = (file) => `${file.path}\n${file.added}\n${file.removed}`;
   const isViewed = (dir, file) => !!viewed.get(dir)?.has(viewedKey(file));
 
-  // Debounced: a burst of tool results refreshes once.
-  function refreshChanges() {
+  function applyChanges(result) {
+    const changes = result?.changes || null;
+    panel.changes = changes;
+    panel.uncommitted = result?.uncommitted || null;
+    renderChangesCard();
+    const show = changes?.isRepo && (changes.added || changes.removed);
+    $('changes-badge').hidden = !show;
+    $('changes-added').textContent = `+${changes?.added || 0}`;
+    $('changes-removed').textContent = `−${changes?.removed || 0}`;
+    if (panel.open && panel.pane === 'changes') renderChanges(false);
+  }
+
+  async function refreshChanges() {
     clearTimeout(changesTimer);
-    changesTimer = setTimeout(async () => {
-      const dir = folder();
-      const changes = dir ? await window.desk.gitChanges(dir, compareBase.get(dir)) : null;
-      panel.changes = changes;
-      // The overview's Changes card counts what is not committed yet, whatever the Changes pane compares with.
-      panel.uncommitted = !changes?.isRepo ? null : compareBase.get(dir) === '' ? changes : await window.desk.gitChanges(dir, '');
-      renderChangesCard();
-      const show = changes?.isRepo && (changes.added || changes.removed);
-      $('changes-badge').hidden = !show || !chat.active();
-      $('changes-added').textContent = `+${changes?.added || 0}`;
-      $('changes-removed').textContent = `−${changes?.removed || 0}`;
-      if (panel.open && panel.pane === 'changes') renderChanges(false);
-    }, 400);
+    const sequence = ++changesSequence;
+    const dir = folder();
+    const base = compareBase.get(dir);
+    const [changes, uncommitted] = !dir ? [null, null] : base === ''
+      ? [await window.desk.gitChanges(dir, ''), null]
+      : await Promise.all([window.desk.gitChanges(dir, base), window.desk.gitChanges(dir, '')]);
+    if (sequence !== changesSequence || dir !== folder()) return;
+    // The overview counts uncommitted changes, whatever the Changes pane compares with.
+    const result = { changes, uncommitted: !changes?.isRepo ? null : base === '' ? changes : uncommitted };
+    changesCache.set(dir, result);
+    applyChanges(result);
+  }
+
+  // Only tool activity is debounced: a burst of results refreshes once.
+  function scheduleChanges() {
+    clearTimeout(changesTimer);
+    changesTimer = setTimeout(refreshChanges, 400);
   }
 
   async function renderChanges(fetch = true) {
@@ -741,12 +758,13 @@
       panel.previewRequest = (panel.previewRequest || 0) + 1;
       $('files-preview').hidden = true;
     }
+    applyChanges(changesCache.get(folder()));
     refreshChanges();
-    if (panel.open) showPane();
+    if (panel.open) showPane(false);
   });
   document.addEventListener('desk:activity', (event) => {
     if (event.detail !== chat.active()) return;
-    refreshChanges();
+    scheduleChanges();
     if (panel.open && panel.pane === 'overview') renderOverview();
   });
   for (const row of document.querySelectorAll('.env-row')) row.onclick = () => chat.environmentMenu(row.dataset.env, row);

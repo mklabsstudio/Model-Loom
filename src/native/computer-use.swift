@@ -71,7 +71,10 @@ func tree(_ root: AXUIElement, frame: CGRect) -> [[String: Any]] {
         if secure { item["value"] = "[secure field]" }
         else if let value = attr(element, kAXValueAttribute) {
             if let value = value as? String { item["value"] = String(value.prefix(1000)) }
-            else if let value = value as? NSNumber { item["value"] = value }
+            else if let value = value as? NSNumber {
+                item["value"] = value
+                if let low = attr(element, kAXMinValueAttribute) as? NSNumber, let high = attr(element, kAXMaxValueAttribute) as? NSNumber { item["min"] = low; item["max"] = high }
+            }
         }
         if let bounds = rect(element) { item["frame"] = frameJSON(bounds.offsetBy(dx: -frame.minX, dy: -frame.minY)) }
         result.append(item)
@@ -221,11 +224,15 @@ func topWindow(at position: CGPoint, skipping overlayPid: pid_t) -> CGWindowID? 
     }
     return nil
 }
-@MainActor func point(_ data: [String: Any], app: NSRunningApplication, window: SCWindow, ax: AXUIElement) throws -> CGPoint {
-    let x = try number(data, "x"), y = try number(data, "y")
+// Image pixels to global screen points, without checking what is under them.
+func screenPoint(_ data: [String: Any], _ xy: [String: Any], window: SCWindow, keys: (String, String) = ("x", "y")) throws -> CGPoint {
+    let x = try number(xy, keys.0), y = try number(xy, keys.1)
     let width = try number(data, "imageWidth"), height = try number(data, "imageHeight")
     guard width > 0, height > 0, x >= 0, y >= 0, x < width, y < height else { try fail("Coordinates are outside the window image.") }
-    let position = CGPoint(x: window.frame.minX + x * window.frame.width / width, y: window.frame.minY + y * window.frame.height / height)
+    return CGPoint(x: window.frame.minX + x * window.frame.width / width, y: window.frame.minY + y * window.frame.height / height)
+}
+@MainActor func point(_ data: [String: Any], app: NSRunningApplication, window: SCWindow, ax: AXUIElement, keys: (String, String) = ("x", "y")) throws -> CGPoint {
+    let position = try screenPoint(data, data, window: window, keys: keys)
     try verifyFocus(app, window: ax)
     var hit: AXUIElement?
     guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(position.x), Float(position.y), &hit) == .success,
@@ -260,6 +267,57 @@ func keyboard(_ key: CGKeyCode, pid: pid_t, flags: CGEventFlags = [], unicode: [
     } }
     down.postToPid(pid); up.postToPid(pid)
 }
+func modifierFlags(_ data: [String: Any]) throws -> CGEventFlags {
+    guard let names = data["modifiers"] as? [String] ?? (data["modifiers"] == nil ? [] : nil), names.count <= 4 else { try fail("Invalid modifiers.") }
+    var flags: CGEventFlags = []
+    for name in names {
+        switch name {
+        case "CMD": flags.insert(.maskCommand)
+        case "CTRL": flags.insert(.maskControl)
+        case "ALT": flags.insert(.maskAlternate)
+        case "SHIFT": flags.insert(.maskShift)
+        default: try fail("Modifiers must be SHIFT, CMD, CTRL or ALT.")
+        }
+    }
+    return flags
+}
+// Mouse input goes to the app's process, never through the HID tap, so the user's real pointer neither moves nor
+// hides; only Model Loom's AI cursor overlay shows where the agent acts. AppKit (macOS 27) drops pid-posted mouse
+// events unless they carry the target window: the event is built as an NSEvent for that window, with the window
+// under the pointer (fields 91/92) and the window-local point (private CGEventSetWindowLocation, looked up at run time).
+let setWindowLocation = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation")
+    .map { unsafeBitCast($0, to: (@convention(c) (CGEvent, CGPoint) -> Void).self) }
+var mouseEventNumber = 0
+@available(macOS 14.0, *)
+func mouseEvent(_ type: NSEvent.EventType, _ position: CGPoint, window: SCWindow, button: CGMouseButton, flags: CGEventFlags, clickState: Int = 1) throws -> CGEvent {
+    guard let setWindowLocation else { try fail("This macOS version cannot deliver mouse input to a window. No input was sent.") }
+    let local = CGPoint(x: position.x - window.frame.minX, y: position.y - window.frame.minY)
+    mouseEventNumber += 1
+    let pressure: Float = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged].contains(type) ? 1 : 0
+    guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: local.x, y: window.frame.height - local.y),
+            modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(flags.rawValue)), timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: Int(window.windowID), context: nil, eventNumber: mouseEventNumber, clickCount: clickState, pressure: pressure)?.cgEvent
+    else { try fail("Cannot construct mouse input.") }
+    event.location = position
+    setWindowLocation(event, local)
+    event.flags = flags
+    event.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+    event.setIntegerValueField(.mouseEventButtonNumber, value: button == .left ? 0 : button == .right ? 1 : 2)
+    event.setIntegerValueField(.mouseEventSubtype, value: 3)
+    event.setIntegerValueField(CGEventField(rawValue: 91)!, value: Int64(window.windowID))
+    event.setIntegerValueField(CGEventField(rawValue: 92)!, value: Int64(window.windowID))
+    return event
+}
+// The element from the latest observation, only if it is still the same control.
+func observedElement(_ data: [String: Any], window ax: AXUIElement) throws -> AXUIElement {
+    guard let expected = data["element"] as? [String: Any] else { try fail("Missing Accessibility element.") }
+    let element = try findElement(ax, path: string(expected, "id"))
+    for key in ["role", "title", "description"] {
+        let attribute = key == "role" ? kAXRoleAttribute : key == "title" ? kAXTitleAttribute : kAXDescriptionAttribute
+        guard label(element, attribute) == (expected[key] as? String ?? "") else { try fail("The Accessibility element changed. Observe again.") }
+    }
+    return element
+}
 @available(macOS 14.0, *)
 @MainActor func act(_ data: [String: Any], action: String) async throws -> [String: Any] {
     try requireAccessibility()
@@ -275,16 +333,60 @@ func keyboard(_ key: CGKeyCode, pid: pid_t, flags: CGEventFlags = [], unicode: [
     switch action {
     case "click":
         let position = try point(data, app: app, window: window, ax: ax)
-        let right = (data["button"] as? String ?? "left") == "right"
+        let name = data["button"] as? String ?? "left"
         let count = data["count"] as? Int ?? 1
-        guard (data["button"] == nil || ["left", "right"].contains(data["button"] as? String ?? "")), (1...2).contains(count) else { try fail("Invalid click.") }
+        guard ["left", "right", "middle"].contains(name), (1...3).contains(count) else { try fail("Invalid click.") }
+        let flags = try modifierFlags(data)
+        let (button, downType, upType): (CGMouseButton, NSEvent.EventType, NSEvent.EventType) = name == "right" ? (.right, .rightMouseDown, .rightMouseUp)
+            : name == "middle" ? (.center, .otherMouseDown, .otherMouseUp) : (.left, .leftMouseDown, .leftMouseUp)
+        let pid = app.processIdentifier
+        try mouseEvent(.mouseMoved, position, window: window, button: button, flags: flags).postToPid(pid)
+        try await Task.sleep(nanoseconds: 20_000_000)
         for i in 1...count {
             try verifyFocus(app, window: ax)
-            guard let down = CGEvent(mouseEventSource: nil, mouseType: right ? .rightMouseDown : .leftMouseDown, mouseCursorPosition: position, mouseButton: right ? .right : .left),
-                  let up = CGEvent(mouseEventSource: nil, mouseType: right ? .rightMouseUp : .leftMouseUp, mouseCursorPosition: position, mouseButton: right ? .right : .left) else { try fail("Cannot construct mouse input.") }
-            down.setIntegerValueField(.mouseEventClickState, value: Int64(i)); up.setIntegerValueField(.mouseEventClickState, value: Int64(i))
-            down.postToPid(app.processIdentifier); up.postToPid(app.processIdentifier)
+            let down = try mouseEvent(downType, position, window: window, button: button, flags: flags, clickState: i)
+            let up = try mouseEvent(upType, position, window: window, button: button, flags: flags, clickState: i)
+            down.postToPid(pid); up.postToPid(pid)
         }
+        try await Task.sleep(nanoseconds: 50_000_000)
+    case "move":
+        // Hover: the app gets a mouse move at the point; the user's real pointer stays where it is.
+        let position = try point(data, app: app, window: window, ax: ax)
+        try mouseEvent(.mouseMoved, position, window: window, button: .left, flags: []).postToPid(app.processIdentifier)
+        try await Task.sleep(nanoseconds: 50_000_000)
+    case "drag":
+        // Every point is checked before the button goes down; once it is down, it is always released.
+        let start = try point(data, app: app, window: window, ax: ax)
+        let end = try point(data, app: app, window: window, ax: ax, keys: ("toX", "toY"))
+        guard let rawVia = data["via"] as? [[String: Any]] ?? (data["via"] == nil ? [] : nil), rawVia.count <= 20 else { try fail("At most 20 via points.") }
+        let stops = try rawVia.map { try screenPoint(data, $0, window: window) } + [end]
+        let right = (data["button"] as? String ?? "left") == "right"
+        guard ["left", "right"].contains(data["button"] as? String ?? "left") else { try fail("Invalid drag button.") }
+        let flags = try modifierFlags(data)
+        let button: CGMouseButton = right ? .right : .left
+        let pid = app.processIdentifier
+        let up = try mouseEvent(right ? .rightMouseUp : .leftMouseUp, end, window: window, button: button, flags: flags)
+        try verifyFocus(app, window: ax)
+        try mouseEvent(.mouseMoved, start, window: window, button: button, flags: flags).postToPid(pid)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        try mouseEvent(right ? .rightMouseDown : .leftMouseDown, start, window: window, button: button, flags: flags).postToPid(pid)
+        var failure: Error?
+        do {
+            var from = start
+            for stop in stops {
+                let steps = max(1, min(30, Int((hypot(stop.x - from.x, stop.y - from.y) / 12).rounded(.up))))
+                for i in 1...steps {
+                    let t = CGFloat(i) / CGFloat(steps)
+                    try mouseEvent(right ? .rightMouseDragged : .leftMouseDragged, CGPoint(x: from.x + (stop.x - from.x) * t, y: from.y + (stop.y - from.y) * t), window: window, button: button, flags: flags).postToPid(pid)
+                    try await Task.sleep(nanoseconds: 12_000_000)
+                }
+                from = stop
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        } catch { failure = error }
+        up.postToPid(pid)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        if let failure { throw failure }
     case "type":
         let value = try string(data, "text")
         guard value.utf16.count <= 4000 else { try fail("Text is too long (4000 UTF-16 units maximum).") }
@@ -319,18 +421,33 @@ func keyboard(_ key: CGKeyCode, pid: pid_t, flags: CGEventFlags = [], unicode: [
               let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0) else { try fail("Cannot construct scroll input.") }
         move.postToPid(app.processIdentifier); scroll.location = position; scroll.postToPid(app.processIdentifier)
     case "press":
-        guard let expected = data["element"] as? [String: Any] else { try fail("Missing Accessibility element.") }
-        let element = try findElement(ax, path: string(expected, "id"))
-        for key in ["role", "title", "description"] {
-            let attribute = key == "role" ? kAXRoleAttribute : key == "title" ? kAXTitleAttribute : kAXDescriptionAttribute
-            guard label(element, attribute) == (expected[key] as? String ?? "") else { try fail("The Accessibility element changed. Observe again.") }
-        }
+        let element = try observedElement(data, window: ax)
         try verifyFocus(app, window: ax)
         guard actions(element).contains(kAXPressAction), AXUIElementPerformAction(element, kAXPressAction as CFString) == .success else { try fail("This element could not be pressed. Observe again.") }
+    case "adjust":
+        let element = try observedElement(data, window: ax)
+        if let value = data["value"] as? NSNumber, value.doubleValue.isFinite {
+            var settable: DarwinBoolean = false
+            guard AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue else { try fail("This element's value cannot be set directly. Use step increment/decrement instead.") }
+            try verifyFocus(app, window: ax)
+            guard AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value) == .success else { try fail("The application refused this value. Observe again.") }
+        } else {
+            let name = (data["step"] as? String) == "decrement" ? kAXDecrementAction : kAXIncrementAction
+            let count = data["count"] as? Int ?? 1
+            guard ["increment", "decrement"].contains(data["step"] as? String ?? ""), (1...50).contains(count) else { try fail("Pass step increment or decrement with count 1–50, or a numeric value.") }
+            guard actions(element).contains(name) else { try fail("This element does not support \(name). Observe again.") }
+            for _ in 0..<count {
+                try verifyFocus(app, window: ax)
+                guard AXUIElementPerformAction(element, name as CFString) == .success else { try fail("The application refused \(name). Observe again.") }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
     default: try fail("Unknown action.")
     }
+    // A batch step before the last one: give the app a moment, then the next input; only the last step observes.
+    if data["observe"] as? Bool == false { try await Task.sleep(nanoseconds: 50_000_000); return ["actionCompleted": true] }
     // Observation failure after input must never be mistaken for an action that did not execute.
-    try await Task.sleep(nanoseconds: 200_000_000)
+    try await Task.sleep(nanoseconds: 100_000_000)
     do { return try await observe(app, windowId) }
     catch { return ["actionCompleted": true, "message": "Input was sent, but the window could not be observed: \(error.localizedDescription). Call computer_observe; do not repeat input blindly."] }
 }

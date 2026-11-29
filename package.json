@@ -1,7 +1,7 @@
 {
   "name": "model-loom",
   "productName": "Model Loom",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Desktop workspace for AI agents: local and online models in one team, with images, video and audio",
   "license": "MIT",
   "private": true,
@@ -19,11 +19,13 @@
     "test:computer:mac": "node tests/computer-use-macos-smoke.mjs",
     "test:computer:windows": "node tests/computer-use-windows-smoke.mjs",
     "check": "for f in src/*.js src/renderer/*.js src/renderer/locales/*.js scripts/*.mjs; do node --check $f || exit 1; done",
-    "test:multi": "node --experimental-test-module-mocks --test tests/multi-roles.test.mjs",
-    "test:context": "node --test tests/context.test.mjs",
+    "test:multi": "node --experimental-test-module-mocks --test tests/multi-leader.test.mjs tests/multi-stop.test.mjs tests/multi-roles.test.mjs tests/visual-direction.test.mjs tests/multi-tasks.test.mjs tests/multi-runtime.test.mjs tests/multi-plan.test.mjs tests/multi-progress.test.mjs tests/multi-control.test.mjs tests/multi-health.test.mjs tests/multi-stream.test.mjs tests/visual-passes.test.mjs tests/interrupted-report.test.mjs tests/probe-hints.test.mjs tests/multi-reliability.test.mjs tests/advisor-probe.test.mjs tests/advisor-gate.test.mjs",
+    "test:browser-harness": "node --experimental-test-module-mocks --test tests/browser-verification.test.mjs tests/builtin-browser-verification.test.mjs tests/page-check.test.mjs",
+    "test:context": "node --test --test-force-exit tests/context.test.mjs tests/trim-history.test.mjs tests/relay-compact.test.mjs tests/relay-usage.test.mjs",
     "test:images": "node --experimental-test-module-mocks --test tests/image-tools.test.mjs",
     "test:profiles": "node --experimental-test-module-mocks --test tests/tool-profile.test.mjs",
     "test:files": "node --test tests/file-paths.test.mjs tests/media-context-menu.test.mjs",
+    "test:sdk": "node --test tests/sdk-compat.test.mjs",
     "postinstall": "node scripts/macos-dev-app.mjs",
     "app": "open \"$PWD/node_modules/electron/dist/Electron.app\" --args \"$PWD\"",
     "dist": "node scripts/licenses.mjs && electron-builder --mac --arm64",
@@ -57,6 +59,7 @@
         "!Model Loom.app/**",
         "!dist/**",
         "!tests/**",
+        "!artifacts/**",
         "!.claude/**"
       ],
       "target": [
@@ -82,6 +85,7 @@
         "!Model Loom.app/**",
         "!dist/**",
         "!tests/**",
+        "!artifacts/**",
         "!.claude/**"
       ],
       "target": [
@@ -102,9 +106,9 @@
     }
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.308",
+    "@anthropic-ai/claude-agent-sdk": "0.3.330",
     "@modelcontextprotocol/sdk": "1.32.1",
-    "@openai/codex": "0.165.0",
+    "@openai/codex": "0.170.0",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
     "node-pty": "1.1.0",

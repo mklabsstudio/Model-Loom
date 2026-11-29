@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { syncContextWindow } from './context.js';
+import { CONTEXT_DISCIPLINE, TOOL_OUTPUT_CHARS, compactToolOutputHook, SessionGrowthGuard } from './context-budget.js';
 
 // The SDK's own Claude Code binary for this platform: claude, claude.exe on Windows.
 export const claudeBinaryName = process.platform === 'win32' ? 'claude.exe' : 'claude';
@@ -60,6 +61,11 @@ export const THINKING = {
   medium: { effort: 'medium', budget: 6000 },
   high: { effort: 'high', budget: 12000 },
   extra: { effort: 'xhigh', budget: 24000 },
+};
+// A level's budget within Settings → General → Max thinking (maxThinking, tokens); no cap keeps the level's own.
+export const thinkingOf = (level, maxThinking) => {
+  const target = THINKING[level];
+  return target && maxThinking > 0 ? { ...target, budget: Math.min(target.budget, maxThinking) } : target;
 };
 
 // Weaker models wait for builds with `sleep 170; tail build.log` and a long timeout, and sit idle
@@ -276,7 +282,7 @@ export function guardStop(availableTools, { tasks = () => [], judge = async () =
 // (their answer changes while the call stays the same) are never counted.
 const SAME_CALLS_ALLOWED = 2;
 const REFUSALS_BEFORE_STOP = 3;
-const POLLING_TOOLS = new Set(['TaskOutput', 'BashOutput', 'TaskGet', 'TaskList', 'Monitor']);
+const POLLING_TOOLS = new Set(['TaskOutput', 'BashOutput', 'TaskGet', 'TaskList', 'Monitor', 'mcp__multi__status', 'mcp__multi__wait', 'mcp__task__checkpoint']);
 const stable = (value) => (Array.isArray(value) ? `[${value.map(stable).join(',')}]`
   : value && typeof value === 'object' ? `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stable(value[k])}`).join(',')}}`
   : JSON.stringify(value));
@@ -334,9 +340,12 @@ export function sdkToolEnv(env) {
   return env.ANTHROPIC_BASE_URL && env.ENABLE_TOOL_SEARCH == null ? { ...env, ENABLE_TOOL_SEARCH: 'false' } : env;
 }
 
+// The answer to the context safeguard's pause that lifts it, and the reasoning limit, for the rest of the chat.
+const UNCHANGED = 'Продовжити без змін';
+
 export class AgentSession {
   // emit(event) receives every SDK message plus {type: 'permission_request' | 'ended' | 'error'}.
-  constructor({ id, cwd, env, model, permissionMode, thinking, fixedThinking, tools, disallowedTools, resume, plugins, skills, skillCatalog, sdkSettings, toolAccess, mcpServers, rules, toolPolicy, repeatHint, emit, queryFactory }) {
+  constructor({ id, cwd, env, model, permissionMode, thinking, fixedThinking, maxThinking, tools, disallowedTools, resume, plugins, skills, skillCatalog, sdkSettings, toolAccess, mcpServers, rules, toolPolicy, repeatHint, emit, queryFactory }) {
     this.id = id;
     this.cwd = cwd;
     this.emit = emit;
@@ -344,6 +353,7 @@ export class AgentSession {
     // The chat's thinking level; fixedThinking (a Multi AI lead's own level) is used instead when set.
     this.thinking = thinking;
     this.fixedThinking = THINKING[fixedThinking] ? fixedThinking : '';
+    this.maxThinking = maxThinking;
     this.sdkSessionId = resume || null;
     this.pendingPermissions = new Map();
     this.pendingQuestions = new Map();
@@ -371,7 +381,10 @@ export class AgentSession {
       },
     });
     this.repeats = guardRepeats({ hint: repeatHint, onStop: (text) => this.emit({ type: 'limit_notice', text }) });
-    const toolRan = async (input) => {
+    this.growthGuard = new SessionGrowthGuard({ maxThinking });
+    const toolRan = async (input, _id, options) => {
+      const growth = this.growthGuard.beforeTool(input);
+      if (growth.continue === false && !await this.#confirmGrowth(options?.signal)) return growth;
       // First: a call refused by the role policy, repeated again and again, is a loop too.
       const repeated = this.repeats.check(input);
       if (repeated.hookSpecificOutput || repeated.continue === false) return repeated;
@@ -379,9 +392,15 @@ export class AgentSession {
       if (decision?.hookSpecificOutput?.permissionDecision === 'deny') return decision;
       this.worked = true;
       if (input.tool_name === 'TodoWrite' && Array.isArray(input.tool_input?.todos)) this.todos = input.tool_input.todos;
-      return textCalls.toolRan();
+      const result = textCalls.toolRan();
+      if (growth.continue === false) return { ...result, hookSpecificOutput: {
+        ...result?.hookSpecificOutput, hookEventName: 'PreToolUse',
+        additionalContext: this.growthGuard.unlimited ? 'The user chose to continue the task unchanged.'
+          : `The user approved resuming after the context warning: ${this.growthInstruction}. Continue with targeted reads and reuse earlier results.`,
+      } };
+      return result;
     };
-    const startThinking = THINKING[this.fixedThinking || thinking];
+    const startThinking = thinkingOf(this.fixedThinking || thinking, maxThinking);
     this.query = (queryFactory || query)({
       prompt: this.queue,
       options: {
@@ -399,7 +418,7 @@ export class AgentSession {
         plugins,
         ...(skills ? { skills } : {}),
         ...(skillCatalog ? { skillCatalog } : {}),
-        ...(sdkSettings ? { settings: sdkSettings } : {}),
+        settings: { bashOutputMaxChars: TOOL_OUTPUT_CHARS, bashEditDiffEnabled: false, ...sdkSettings },
         ...(toolAccess ? { strictMcpConfig: true } : {}),
         mcpServers,
         ...(tools ? { tools } : {}),
@@ -407,14 +426,23 @@ export class AgentSession {
         hooks: {
           PreToolUse: [
             { matcher: 'Bash', hooks: [guardBash] },
-            { hooks: [toolRan] },
+            { hooks: [toolRan], timeout: 86_400 },
             // The user's answer can take a while; the default hook timeout would cut the question off.
             { matcher: 'AskUserQuestion', hooks: [(input, toolUseID, options) => this.#askQuestion(input, toolUseID, options)], timeout: 86_400 },
           ],
+          PostToolUse: [{ hooks: [async input => {
+            const compact = compactToolOutputHook(input);
+            const warning = this.growthGuard.recordTool({ ...input,
+              tool_response: compact.hookSpecificOutput?.updatedToolOutput ?? input.tool_response });
+            return warning ? { ...compact, hookSpecificOutput: { ...compact.hookSpecificOutput,
+              hookEventName: 'PostToolUse', additionalContext: warning } } : compact;
+          }] }],
           // The judge's request can take a while on a local server.
-          Stop: [{ hooks: [(...args) => this.toolAccess?.refreshPending ? {} : textCalls.stop(...args)], timeout: 120 }],
+          Stop: [{ hooks: [(...args) => this.toolAccess?.refreshPending || this.growthGuard.stopped ? {} : textCalls.stop(...args)], timeout: 120 }],
         },
-        systemPrompt: { type: 'preset', preset: 'claude_code', append: [rules, ASK_WITH_OPTIONS].filter(Boolean).join('\n\n') },
+        // Claude Code records a chat's first system prompt and resends it on resume, ignoring a new append. A resumed
+        // chat may have changed AI (a Multi AI team's lead instructions) or rules, so it renders the prompt fresh.
+        systemPrompt: { type: 'preset', preset: 'claude_code', append: [CONTEXT_DISCIPLINE, rules, ASK_WITH_OPTIONS].filter(Boolean).join('\n\n'), ...(resume ? { snapshot: false } : {}) },
         canUseTool: (toolName, input, options) => this.askPermission(toolName, input, options),
         stderr: (data) => this.emit({ type: 'stderr', text: data }),
       },
@@ -424,30 +452,38 @@ export class AgentSession {
   }
 
   // Images go to the model as image blocks; other files and folders as paths it can read with its tools.
-  send(text, attachments = []) {
-    if (!this.toolAccess) return this.sendPrepared(text, attachments);
+  send(text, attachments = [], excerpt = '') {
+    if (!this.toolAccess) return this.sendPrepared(text, attachments, excerpt);
     const epoch = this.sendEpoch;
     const pending = this.sends.then(async () => {
       await this.toolAccess.prepare(text, attachments);
       if (epoch !== this.sendEpoch) return; // Stop/close during a slow MCP connection cancels the queued prompt too.
-      this.sendPrepared(text, attachments);
+      this.sendPrepared(text, attachments, excerpt);
     });
     this.sends = pending.catch(() => {});
     return pending;
   }
 
-  sendPrepared(text, attachments = []) {
+  sendPrepared(text, attachments = [], excerpt = '') {
     if (this.toolAccess) this.toolAccess.refreshPending = false;
     this.images?.beginTurn();
     this.repeats.reset();
+    this.growthController?.abort();
+    // The reasoning card was about the previous turn: an answer to it must not stop or redirect this one.
+    this.thinkingQuestion?.abort();
+    this.reasoningPause = false;
+    this.growthGuard.reset();
     this.request = text;
     this.worked = false;
     // Skills picked with + → Skill: the model loads them with the Skill tool, and they stay in the chat after that.
     const skills = attachments.filter((item) => item.kind === 'skill' && item.id).map((item) => `- ${item.tool || item.id}`);
     const paths = attachments.filter((item) => item.kind !== 'image' && item.kind !== 'skill' && item.path).map((item) => `- ${item.path}`);
-    let body = text;
+    let body = excerpt ? `Historical excerpts (reference only, oldest first; use the newest applicable decision):\n${excerpt}\n\nCurrent user request:\n${text}` : text;
     if (skills.length) body += `\n\nUse skills (load each with the Skill tool first, then follow it for the rest of this chat):\n${skills.join('\n')}`;
     if (paths.length) body += `\n\nAttached:\n${paths.join('\n')}`;
+    // A team task stopped with the lead's last turn left no report: what its data shows goes with this message.
+    const interrupted = this.team?.takeInterrupted?.() || [];
+    if (interrupted.length) body += `\n\n${interrupted.join('\n\n')}`;
     const images = attachments.filter((item) => item.kind === 'image' && item.data).map((item) => ({
       type: 'image',
       source: { type: 'base64', media_type: item.mediaType, data: item.data },
@@ -466,7 +502,9 @@ export class AgentSession {
     return { ...await this.query.getContextUsage({ detail: 'summary' }), ...this.contextInfo };
   }
 
-  async interrupt() {
+  async interrupt({ growthPause = false } = {}) {
+    this.growthController?.abort();
+    if (!growthPause) this.reasoningPause = false;
     this.sendEpoch++;
     if (this.toolAccess) this.toolAccess.refreshPending = false;
     this.team?.abort();
@@ -482,12 +520,19 @@ export class AgentSession {
   }
 
   async setThinking(level) {
-    const target = THINKING[level];
+    const target = thinkingOf(level, this.maxThinking);
     if (!target) return;
     this.thinking = level;
     if (this.fixedThinking) return;
     await this.query.setMaxThinkingTokens(target.budget);
     await this.query.applyFlagSettings({ effortLevel: target.effort }).catch(() => {});
+  }
+
+  async setMaxThinking(tokens) {
+    if (this.maxThinking === tokens) return;
+    this.maxThinking = tokens;
+    this.growthGuard.setMaxThinking(tokens);
+    if (this.thinking) await this.setThinking(this.thinking).catch(() => {});
   }
 
   answerPermission(requestId, allow, message) {
@@ -508,6 +553,9 @@ export class AgentSession {
   }
 
   close() {
+    this.growthController?.abort();
+    this.thinkingQuestion?.abort();
+    this.reasoningPause = false;
     this.sendEpoch++;
     if (this.toolAccess) this.toolAccess.refreshPending = false;
     this.team?.abort();
@@ -518,6 +566,79 @@ export class AgentSession {
     for (const requestId of [...this.pendingPermissions.keys()]) this.answerPermission(requestId, false, 'The session was closed.');
     this.queue.close();
     this.query.close();
+  }
+
+  // Long reasoning is not paused: the turn keeps running while the card offers to drop the reasoning
+  // limit for this chat's model or to end the turn.
+  async #offerUnlimitedThinking() {
+    if (this.thinkingQuestion) return;
+    const epoch = this.sendEpoch;
+    const controller = this.thinkingQuestion = new AbortController();
+    const stop = 'Завершити поточний хід';
+    const shorter = 'Продовжити коротшими кроками';
+    const question = `Роздуми AI перевищили ${this.growthGuard.thinkingStopChars.toLocaleString('uk').replace(/\s/g, ' ')} символів за одну відповідь. Робота триває. Зняти ліміт роздумів для цього чату?`;
+    try {
+      const response = await this.#askQuestion({ tool_input: { questions: [{
+        header: 'Контекст', question, multiSelect: false, options: [
+          { label: 'Продовжити без ліміту роздумів', description: 'Задача продовжується; для обраної моделі в цьому чаті ліміт роздумів більше не діє.' },
+          { label: shorter, description: 'Перервати ці роздуми й продовжити ту саму задачу з короткими роздумами; ліміт лишається.' },
+          { label: stop, description: 'Залишити виконану роботу та повернути керування вам.' },
+        ],
+      }] } }, undefined, { signal: controller.signal });
+      const answer = response.hookSpecificOutput?.updatedInput?.answers?.[question];
+      if (controller.signal.aborted || typeof answer !== 'string' || !answer.trim()) return;
+      if (answer === stop) {
+        if (epoch === this.sendEpoch) await this.interrupt();
+      } else if (answer === shorter) {
+        // The turn is restarted with the same continuation the other safeguards use, without asking again.
+        if (epoch !== this.sendEpoch) return;
+        this.growthInstruction = answer;
+        this.growthApproved = true;
+        this.reasoningPause = true;
+        await this.interrupt({ growthPause: true });
+      } else this.growthGuard.thinkingUnlimited = true;
+    } catch (error) {
+      this.emit({ type: 'error', message: error?.message || String(error) });
+    } finally {
+      if (this.thinkingQuestion === controller) this.thinkingQuestion = null;
+    }
+  }
+
+  async #confirmGrowth(signal) {
+    if (this.growthQuestion) return this.growthQuestion;
+    if (signal?.aborted) return false;
+    const controller = this.growthController = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    const question = {
+      reasoning: `Роздуми AI перевищили ${this.growthGuard.thinkingStopChars.toLocaleString('uk').replace(/\s/g, ' ')} символів за одну відповідь. Продовжити коротшими кроками?`,
+      compaction: 'Контекст чату автоматично стиснуто вдруге за одну відповідь. Продовжити коротшими кроками?',
+    }[this.growthGuard.stopKind] || 'Результати переглядів і команд накопичили понад 120 000 символів без запису змін у файл. Продовжити коротшими кроками?';
+    const proceed = 'Продовжити коротшими кроками';
+    this.growthQuestion = (async () => {
+      const response = await this.#askQuestion({ tool_input: { questions: [{
+        header: 'Контекст', question, multiSelect: false, options: [
+          { label: proceed, description: 'Використати вже зібрані дані та продовжити ту саму задачу.' },
+          { label: UNCHANGED, description: 'Задача продовжується як була; у цьому чаті цей запобіжник і ліміт роздумів більше не спрацьовують.' },
+          { label: 'Завершити поточний хід', description: 'Залишити виконану роботу та повернути керування вам.' },
+        ],
+      }] } }, undefined, { signal: controller.signal });
+      const answer = response.hookSpecificOutput?.updatedInput?.answers?.[question];
+      const approved = !controller.signal.aborted && typeof answer === 'string'
+        && answer.trim().length > 0 && answer !== 'Завершити поточний хід';
+      if (approved) {
+        this.growthInstruction = answer;
+        this.growthGuard.reset();
+        if (answer === UNCHANGED) this.growthGuard.setUnlimited();
+      }
+      return approved;
+    })();
+    try { return await this.growthQuestion; }
+    finally {
+      signal?.removeEventListener('abort', abort);
+      this.growthQuestion = null;
+      if (this.growthController === controller) this.growthController = null;
+    }
   }
 
   // AskUserQuestion goes to the window as a question card in every permission mode (canUseTool is not asked
@@ -531,7 +652,13 @@ export class AgentSession {
     const requestId = toolUseID || crypto.randomUUID();
     const answers = await new Promise((resolve) => {
       this.pendingQuestions.set(requestId, resolve);
-      signal?.addEventListener('abort', () => this.answerQuestion(requestId, null), { once: true });
+      // The session no longer waits (Stop, the turn ended, a new message): the window closes the card too, so
+      // a late click cannot act on a turn the question was not about.
+      signal?.addEventListener('abort', () => {
+        if (!this.pendingQuestions.has(requestId)) return;
+        this.answerQuestion(requestId, null);
+        this.emit({ type: 'question_cancelled', requestId });
+      }, { once: true });
       this.emit({ type: 'question_request', requestId, questions: input.questions });
     });
     if (!answers) {
@@ -544,11 +671,11 @@ export class AgentSession {
   // `agent`: the Multi AI member asking (multi.js); the card names it.
   askPermission(toolName, input, { signal, toolUseID }, agent) {
     // The panel browser is the user's own view; its tools need no approval. Neither does handing a task to a
-    // Multi AI member, or a coder's question to the Code planning AI: the member's own actions are asked here one by one.
+    // Multi AI member, or a coder's question to the Code planner AI: the member's own actions are asked here one by one.
     // Desktop tools enforce their own per-chat native app approval and snapshot checks, even in full access mode.
     // Do not ask again for every click after that grant. OS permission requests still use the normal approval card.
     if (/^mcp__computer__computer_(status|apps|open|observe|click|press|type|key|scroll|release)$/.test(toolName)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
-    if (toolName.startsWith('mcp__browser__') || toolName === 'mcp__multi__delegate' || toolName === 'mcp__planner__ask_code_planner' || toolName === 'mcp__tools__enable_tools') return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    if (toolName.startsWith('mcp__browser__') || /^mcp__multi__(delegate|status|cancel|update_task)$/.test(toolName) || toolName === 'mcp__task__checkpoint' || toolName === 'mcp__planner__ask_code_planner' || toolName === 'mcp__tools__enable_tools') return Promise.resolve({ behavior: 'allow', updatedInput: input });
     const requestId = toolUseID || crypto.randomUUID();
     return new Promise((resolve) => {
       resolve.input = input;
@@ -563,9 +690,33 @@ export class AgentSession {
     let carried = { duration: 0, turns: 0 };
     try {
       for await (let message of this.query) {
+        const grew = this.growthGuard.observe(message);
+        if (grew && this.growthGuard.stopKind === 'reasoning') void this.#offerUnlimitedThinking();
+        else if (grew) {
+          // Do not await a control round-trip inside the SDK iterator: draining events
+          // must continue so the interrupt can finish.
+          this.reasoningPause = true;
+          void this.interrupt({ growthPause: true }).catch(error => this.emit({ type: 'error', message: error.message }));
+        }
         if (message.type === 'system' && message.subtype === 'init') {
           this.sdkSessionId = message.session_id;
           this.tools = message.tools || [];
+        }
+        if (message.type === 'result' && this.reasoningPause) {
+          this.reasoningPause = false;
+          const epoch = this.sendEpoch;
+          const approved = this.growthApproved || await this.#confirmGrowth();
+          if (this.growthApproved) this.growthGuard.reset();
+          this.growthApproved = false;
+          if (approved && epoch === this.sendEpoch) {
+            carried = { duration: carried.duration + (message.duration_ms || 0), turns: carried.turns + (message.num_turns || 0) };
+            this.queue.push({ type: 'user', message: { role: 'user',
+              content: this.growthGuard.unlimited
+                ? 'The user chose to continue unchanged after the context safeguard paused this turn. Continue the original task from the current files and existing findings; do not repeat the plan or completed work.'
+                : `The user approved continuing after the context safeguard paused this turn. User instruction: ${this.growthInstruction}. Continue the original task from the current files and existing findings. Use short reasoning and targeted reads; do not repeat the plan or completed work.` },
+              parent_tool_use_id: null, session_id: this.sdkSessionId || '', loomEpoch: this.sendEpoch });
+            continue;
+          }
         }
         if (message.type === 'result' && !message.is_error) {
           const continuation = this.toolAccess?.continuation();
@@ -578,6 +729,8 @@ export class AgentSession {
         if (message.type === 'result') {
           if (carried.duration || carried.turns) message = { ...message, duration_ms: (message.duration_ms || 0) + carried.duration, num_turns: (message.num_turns || 0) + carried.turns };
           carried = { duration: 0, turns: 0 };
+          // The turn the reasoning card was about is over; the card goes with it (before the result reaches the window).
+          this.thinkingQuestion?.abort();
         }
         if (message.type === 'result' || message.type === 'error') this.toolAccess?.endTurn?.();
         this.emit(message);

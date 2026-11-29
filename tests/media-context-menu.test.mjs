@@ -4,7 +4,12 @@ import vm from 'node:vm';
 import { test } from 'node:test';
 
 const app = fs.readFileSync(new URL('../src/renderer/app.js', import.meta.url), 'utf8');
-const source = app.slice(app.indexOf('  function attachmentLocation('), app.indexOf('  async function showAttachment('));
+// The media menu: from attachmentLocation to the divider before the selected-text / message-menu code, which needs
+// the whole window (el, document.body, the composer) and has its own UI tests.
+const start = app.indexOf('  function attachmentLocation(');
+const end = app.indexOf('selected text, message menu, chapters', start);
+assert.ok(start >= 0 && end > start, 'media menu bounds not found in app.js');
+const source = app.slice(start, app.lastIndexOf('\n', end) + 1);
 const png = 'data:image/png;base64,cGljdHVyZQ==';
 
 function fixture({ scope = '#viewer-body', tagName = 'IMG', file = 'C:\\Мій проєкт/assets/logo.png', src = png } = {}) {

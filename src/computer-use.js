@@ -7,9 +7,13 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 
 const text = value => ({ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) });
-export const COMPUTER_TOOLS = ['status', 'request_permissions', 'apps', 'open', 'observe', 'click', 'press', 'type', 'key', 'scroll', 'release'];
+export const COMPUTER_TOOLS = ['status', 'request_permissions', 'apps', 'open', 'observe', 'click', 'press', 'type', 'key', 'scroll', 'drag', 'move', 'adjust', 'batch', 'release'];
+const BATCH_ACTIONS = ['click', 'press', 'type', 'key', 'scroll', 'drag', 'move', 'adjust'];
+const MAX_BATCH = 20;
 const targetSchema = { targetId: z.string(), snapshot: z.string().describe('Snapshot token from the last observation. Each action consumes it.') };
 const point = { x: z.number().finite().nonnegative(), y: z.number().finite().nonnegative() };
+const modifiers = z.array(z.enum(['SHIFT', 'CMD', 'CTRL', 'ALT'])).max(4).default([]).describe('Held during the input. CMD is macOS only.');
+const ADJUST_ACTIONS = ['AXIncrement', 'AXDecrement', 'Increment', 'Decrement', 'SetValue'];
 const cancelled = () => new Error('Computer Use stopped. Observe the window again before continuing.');
 
 export function nativeRunner(binary) {
@@ -201,33 +205,84 @@ export class ComputerUseSession {
       if (!observation || observation.snapshot !== args.snapshot) throw new Error('Stale snapshot. Call computer_observe before acting.');
       // Consume before executing: an interrupted, failed or duplicated action cannot be replayed.
       target.observation = null;
-      if (['click', 'scroll'].includes(name)) {
-        if (![args.x, args.y].every(Number.isFinite) || args.x < 0 || args.y < 0 || args.x >= observation.imageWidth || args.y >= observation.imageHeight) throw new Error('Coordinates are outside the observed window image.');
-      }
-      if (name === 'type' && (typeof args.text !== 'string' || !args.text.length || args.text.length > 4000)) throw new Error('Text must contain 1–4000 characters.');
-      if (name === 'click' && (!['left', 'right'].includes(args.button || 'left') || ![1, 2].includes(args.count || 1))) throw new Error('Invalid mouse button or click count.');
-      if (name === 'scroll' && ![args.deltaX ?? 0, args.deltaY ?? 0].every(v => Number.isInteger(v) && Math.abs(v) <= 2000)) throw new Error('Scroll deltas must be integers within ±2000 pixels.');
-      let element;
-      if (name === 'press') {
-        element = observation.elements?.find(item => item.id === args.elementId);
-        if (!element || !element.actions?.some(action => ['AXPress', 'Invoke', 'Select', 'Toggle'].includes(action))) throw new Error('Choose an element with AXPress, Invoke, Select or Toggle from the latest observation.');
-      }
-      if (name === 'key' && (!Array.isArray(args.keys) || !args.keys.length || args.keys.length > 5 || args.keys.some(k => typeof k !== 'string'))) throw new Error('Supply a key or modifier chord, for example ["CMD", "A"].');
-      const { x, y, button, count, text: value, keys, deltaX, deltaY } = args;
-      let marker;
-      // Visual feedback is optional: renderer failure must not change tool permissions
-      // or replay an input. The native operation only starts after the overlay is hidden.
-      try { marker = await this.host.cursor?.begin(this, { targetId: args.targetId, action: name, args, observation, element }, signal); }
-      catch { this.host.cursor?.clearSession(this); }
-      try {
-        const result = await run({ ...target, observation: undefined, x, y, button, count, text: value, keys, deltaX, deltaY, action: name,
-          windowId: observation.windowId, frame: observation.frame, imageWidth: observation.imageWidth, imageHeight: observation.imageHeight, element,
-          overlayPid: this.host.ownPid });
-        if (signal.aborted) throw cancelled();
-        try { await this.host.cursor?.finish(marker); } catch { this.host.cursor?.clearSession(this); }
+      if (name !== 'batch') {
+        const element = this.checkStep(name, args, observation);
+        const result = await this.runStep(target, args.targetId, name, args, observation, element, signal, true);
         return this.observe(args.targetId, target, result);
-      } catch (error) { this.host.cursor?.cancel(marker); throw error; }
+      }
+      // Several inputs for one model turn: every step is checked against this observation before any input,
+      // steps run in order without their own screenshots, and only the last one observes the window.
+      const steps = Array.isArray(args.actions) ? args.actions : [];
+      if (!steps.length || steps.length > MAX_BATCH) throw new Error(`A batch needs 1–${MAX_BATCH} actions.`);
+      const elements = steps.map((step, index) => {
+        if (!BATCH_ACTIONS.includes(step?.action)) throw new Error(`Step ${index + 1}: action must be one of ${BATCH_ACTIONS.join(', ')}.`);
+        try { return this.checkStep(step.action, step, observation); }
+        catch (error) { throw new Error(`Step ${index + 1} (${step.action}): ${error.message} No input was sent.`); }
+      });
+      for (let index = 0; index < steps.length; index++) {
+        const last = index === steps.length - 1;
+        let result;
+        try { result = await this.runStep(target, args.targetId, steps[index].action, steps[index], observation, elements[index], signal, last); }
+        catch (error) { throw new Error(`Step ${index + 1} (${steps[index].action}) failed after ${index} completed step${index === 1 ? '' : 's'}: ${error.message} Observe the window before continuing.`); }
+        if (last) {
+          const response = this.observe(args.targetId, target, result);
+          response.content[0] = text({ completedSteps: steps.length, ...JSON.parse(response.content[0].text) });
+          return response;
+        }
+      }
     }, signal).finally(() => { this.pending--; });
+  }
+  // Validates one input against the observation it was planned on; returns the element it acts on, if any.
+  checkStep(name, args, observation) {
+    const inside = (x, y) => [x, y].every(Number.isFinite) && x >= 0 && y >= 0 && x < observation.imageWidth && y < observation.imageHeight;
+    if (['click', 'scroll', 'drag', 'move'].includes(name) && !inside(args.x, args.y)) throw new Error('Coordinates are outside the observed window image.');
+    if (name === 'drag') {
+      const via = args.via ?? [];
+      if (!Array.isArray(via) || via.length > 20 || !via.every(p => inside(p?.x, p?.y)) || !inside(args.toX, args.toY)) throw new Error('Drag points must be inside the observed window image (at most 20 via points).');
+      if (args.button !== undefined && args.button !== 'left' && args.button !== 'right') throw new Error('Invalid drag button.');
+    }
+    if (['click', 'drag'].includes(name)) {
+      const keys = args.modifiers ?? [];
+      if (!Array.isArray(keys) || keys.length > 4 || keys.some(k => !['SHIFT', 'CMD', 'CTRL', 'ALT'].includes(k))) throw new Error('Modifiers must be SHIFT, CMD, CTRL or ALT.');
+      if (this.host.platform === 'win32' && keys.includes('CMD')) throw new Error('CMD is macOS only; use CTRL on Windows.');
+    }
+    if (name === 'type' && (typeof args.text !== 'string' || !args.text.length || args.text.length > 4000)) throw new Error('Text must contain 1–4000 characters.');
+    if (name === 'click' && (!['left', 'right', 'middle'].includes(args.button || 'left') || ![1, 2, 3].includes(args.count || 1))) throw new Error('Invalid mouse button or click count.');
+    if (name === 'scroll' && ![args.deltaX ?? 0, args.deltaY ?? 0].every(v => Number.isInteger(v) && Math.abs(v) <= 2000)) throw new Error('Scroll deltas must be integers within ±2000 pixels.');
+    if (name === 'key' && (!Array.isArray(args.keys) || !args.keys.length || args.keys.length > 5 || args.keys.some(k => typeof k !== 'string'))) throw new Error('Supply a key or modifier chord, for example ["CMD", "A"].');
+    if (name === 'press') {
+      const element = observation.elements?.find(item => item.id === args.elementId);
+      if (!element || !element.actions?.some(action => ['AXPress', 'Invoke', 'Select', 'Toggle'].includes(action))) throw new Error('Choose an element with AXPress, Invoke, Select or Toggle from the latest observation.');
+      return element;
+    }
+    if (name === 'adjust') {
+      const element = observation.elements?.find(item => item.id === args.elementId);
+      if (!element || !element.actions?.some(action => ADJUST_ACTIONS.includes(action))) throw new Error('Choose a slider, stepper or other adjustable element (AXIncrement/AXDecrement or Increment/Decrement) from the latest observation.');
+      const byStep = ['increment', 'decrement'].includes(args.step), byValue = Number.isFinite(args.value);
+      if (byStep === byValue) throw new Error('Pass either step ("increment" or "decrement") or a numeric value.');
+      if (byStep && !(Number.isInteger(args.count ?? 1) && (args.count ?? 1) >= 1 && (args.count ?? 1) <= 50)) throw new Error('Step count must be 1–50.');
+      return element;
+    }
+    return undefined;
+  }
+  async runStep(target, targetId, name, args, observation, element, signal, observe) {
+    if (signal.aborted) throw cancelled();
+    const { x, y, button, count, text: value, keys, deltaX, deltaY, toX, toY, via, modifiers: held, step, value: setTo } = args;
+    let marker;
+    // Visual feedback is optional: renderer failure must not change tool permissions
+    // or replay an input. The native operation only starts after the overlay is hidden.
+    try { marker = await this.host.cursor?.begin(this, { targetId, action: name, args, observation, element }, signal); }
+    catch { this.host.cursor?.clearSession(this); }
+    if (signal.aborted) { this.host.cursor?.cancel(marker); throw cancelled(); }
+    if (marker) this.host.cursor?.trail?.(marker, signal)?.catch?.(() => {});
+    try {
+      const result = await this.host.run({ ...target, observation: undefined, x, y, button, count, text: value, keys, deltaX, deltaY, toX, toY, via, modifiers: held, step, value: setTo, action: name,
+        windowId: observation.windowId, frame: observation.frame, imageWidth: observation.imageWidth, imageHeight: observation.imageHeight, element,
+        overlayPid: this.host.ownPid, observe }, signal);
+      if (signal.aborted) throw cancelled();
+      try { await this.host.cursor?.finish(marker); } catch { this.host.cursor?.clearSession(this); }
+      return result;
+    } catch (error) { this.host.cursor?.cancel(marker); throw error; }
   }
   observe(targetId, target, result) {
     if (!result.image) { target.observation = null; return { content: [text({ targetId, ...result })] }; }
@@ -247,11 +302,22 @@ export class ComputerUseSession {
       tool('computer_apps', 'List running desktop apps with appIds (macOS: bundle ID; Windows: process-instance ID). Does not read window contents.', {}, safe('apps')),
       tool('computer_open', 'Connect to an installed app and launch/activate it. Reuses this chat’s app approval; otherwise asks for Allow Once (current task) or Allow in this chat. Returns a target ID; observe it next.', { appId: z.string().optional().describe('Exact appId from computer_apps, or absolute Windows .exe path without arguments.'), bundleId: z.string().optional().describe('macOS bundle ID; alias for appId.') }, safe('open')),
       tool('computer_observe', 'List this approved app’s visible windows or capture one window and read its Accessibility/UI Automation tree. Omit windowId to use its first window.', { targetId: z.string(), windowId: z.number().int().positive().max(0xffffffff).optional() }, safe('observe')),
-      tool('computer_click', 'Click at coordinates in the latest window image. Returns the updated window.', { ...targetSchema, ...point, button: z.enum(['left', 'right']).default('left'), count: z.number().int().min(1).max(2).default(1) }, safe('click')),
+      tool('computer_click', 'Click at coordinates in the latest window image; count 3 is a triple click, modifiers give Shift-, Cmd-, Ctrl- or Alt-click. Returns the updated window.', { ...targetSchema, ...point, button: z.enum(['left', 'right', 'middle']).default('left'), count: z.number().int().min(1).max(3).default(1), modifiers }, safe('click')),
       tool('computer_press', 'Activate an Accessibility/UI Automation element with AXPress, Invoke, Select or Toggle from the latest observation.', { ...targetSchema, elementId: z.string() }, safe('press')),
       tool('computer_type', 'Type Unicode text into the focused control of the observed window. Click the desired field first. Does not submit.', { ...targetSchema, text: z.string().min(1).max(4000) }, safe('type')),
       tool('computer_key', 'Send one key or modifier chord to the observed window, e.g. ["CMD","A"] on macOS, ["CTRL","A"] on Windows, ["ENTER"], ["SHIFT","TAB"]. Windows system-switching chords are refused.', { ...targetSchema, keys: z.array(z.string()).min(1).max(5) }, safe('key')),
       tool('computer_scroll', 'Scroll at a point in the latest window image; positive deltaY down, deltaX right. macOS uses pixels; Windows uses wheel units (120 per notch). Returns the updated window.', { ...targetSchema, ...point, deltaY: z.number().int().min(-2000).max(2000), deltaX: z.number().int().min(-2000).max(2000).default(0) }, safe('scroll')),
+      tool('computer_drag', 'Press at x,y, move through optional via points to toX,toY with the button held, then release - one atomic gesture (sliders, canvases, selection boxes, reordering, splitters). All points must be in this window. On macOS the input goes to the app and the user\'s real pointer does not move; the AI cursor shows the path. Returns the updated window.', { ...targetSchema, ...point, toX: z.number().finite().nonnegative(), toY: z.number().finite().nonnegative(), via: z.array(z.object(point)).max(20).default([]), button: z.enum(['left', 'right']).default('left'), modifiers }, safe('drag')),
+      tool('computer_move', 'Hover at x,y without clicking: shows hover menus and highlights in web pages, canvases and other views that follow mouse moves. On macOS the user\'s real pointer does not move, so native tooltips and title-bar buttons, which follow only the real pointer, may not react. Returns the updated window.', { ...targetSchema, ...point }, safe('move')),
+      tool('computer_adjust', 'Change a slider, stepper or other adjustable element from the latest observation without dragging: step "increment"/"decrement" (count times), or set an exact numeric value when the element allows it.', { ...targetSchema, elementId: z.string(), step: z.enum(['increment', 'decrement']).optional(), count: z.number().int().min(1).max(50).default(1), value: z.number().finite().optional() }, safe('adjust')),
+      tool('computer_batch', 'Run several inputs in one call, planned on the latest observation: e.g. click a field, type, press ENTER. Every step is checked before any input; steps run in order and stop at the first failure; only the final window is observed and returned. Coordinates and elementIds refer to the latest image, so use it for steps whose targets will not move or disappear (no steps that depend on what an earlier step opens).', { ...targetSchema, actions: z.array(z.object({
+        action: z.enum(BATCH_ACTIONS), x: z.number().finite().nonnegative().optional(), y: z.number().finite().nonnegative().optional(),
+        elementId: z.string().optional(), text: z.string().min(1).max(4000).optional(), keys: z.array(z.string()).min(1).max(5).optional(),
+        button: z.enum(['left', 'right', 'middle']).optional(), count: z.number().int().min(1).max(50).optional(), modifiers: z.array(z.enum(['SHIFT', 'CMD', 'CTRL', 'ALT'])).max(4).optional(),
+        deltaX: z.number().int().min(-2000).max(2000).optional(), deltaY: z.number().int().min(-2000).max(2000).optional(),
+        toX: z.number().finite().nonnegative().optional(), toY: z.number().finite().nonnegative().optional(), via: z.array(z.object(point)).max(20).optional(),
+        step: z.enum(['increment', 'decrement']).optional(), value: z.number().finite().optional(),
+      })).min(1).max(MAX_BATCH) }, safe('batch')),
       tool('computer_release', 'Revoke this app’s approval for the chat and discard its targets and snapshots.', { targetId: z.string() }, safe('release')),
     ] });
   }

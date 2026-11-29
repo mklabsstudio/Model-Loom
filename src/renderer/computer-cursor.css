@@ -10,6 +10,8 @@ svg { display: block; overflow: visible; }
 #activity { display: none; }
 #cursor[data-phase="completed"] .pulse { animation: pulse 650ms ease-out forwards; }
 #cursor[data-action="scroll"] .badge::after { content: ' ↕'; }
+#cursor[data-action="drag"] .badge::after { content: ' ⇢'; }
+#cursor[data-action="adjust"] .badge::after { content: ' ±'; }
 #cursor[data-action="type"] .badge::after, #cursor[data-action="key"] .badge::after { content: ' ···'; }
 @keyframes pulse { 0% { opacity: .9; transform: scale(.5); } 100% { opacity: 0; transform: scale(3); } }
 @media (prefers-reduced-motion: reduce) { #cursor[data-phase="completed"] .pulse { animation: none; opacity: .65; } }
