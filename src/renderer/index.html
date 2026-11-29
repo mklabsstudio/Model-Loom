@@ -292,7 +292,7 @@
         <span class="env-preset-row">
           <select name="preset" aria-label="Preset"></select>
           <input name="presetName" type="text" spellcheck="false" autocomplete="off" placeholder="Preset name" aria-label="Preset name" hidden>
-          <button type="button" class="ghost small" id="env-preset-delete" hidden>Delete preset</button>
+          <button type="button" class="ghost small danger" id="env-preset-delete" hidden>Delete preset</button>
         </span>
         <textarea name="envText" rows="7" spellcheck="false" placeholder="KEY=VALUE"></textarea>
         <span class="hint">KEY=VALUE, one per line, for every chat started in this folder. They come after the environment variables in Settings → General and win over them. Applied to sessions started after saving.</span>
@@ -311,6 +311,7 @@
       <nav class="tabs" role="tablist">
         <button type="button" class="tab active" data-tab="general" role="tab">General</button>
         <button type="button" class="tab" data-tab="appearance" role="tab">Appearance</button>
+        <button type="button" class="tab" data-tab="notifications" role="tab">Notifications</button>
         <button type="button" class="tab" data-tab="ai" role="tab">AI</button>
         <button type="button" class="tab" data-tab="multi" role="tab" id="multi-tab" disabled title="Add a second AI in the AI tab first">Multi AI</button>
         <button type="button" class="tab" data-tab="skills" role="tab">Skills</button>
@@ -465,6 +466,55 @@
       </div>
       </div>
       <div class="dialog-actions">
+        <button type="button" class="ghost" data-close>Close</button>
+      </div>
+    </section>
+
+    <section class="tab-panel notifications-panel" data-panel="notifications" hidden>
+      <p class="hint">System notifications about chats. Changes apply right away.</p>
+      <div class="notify-row">
+        <span class="notify-text"><span class="notify-title">Turn on notifications</span><span class="hint">Off: no notifications at all, whatever is chosen below.</span></span>
+        <label class="switch"><input name="notifyEnabled" type="checkbox" role="switch"><span class="slider"></span></label>
+      </div>
+      <div class="notify-row sub">
+        <span class="notify-text"><span class="notify-title">Show</span><span class="hint">Computer Use asks outside a chat: its notice comes while Model Loom is not in front.</span></span>
+        <select name="notifyWhen">
+          <option value="away">When the chat is not on screen</option>
+          <option value="background">Only when Model Loom is in the background</option>
+          <option value="always">Always</option>
+        </select>
+      </div>
+      <div class="notify-row sub">
+        <span class="notify-text"><span class="notify-title">Sound</span></span>
+        <label class="switch"><input name="notifySound" type="checkbox" role="switch"><span class="slider"></span></label>
+      </div>
+      <div class="notify-row sub">
+        <span class="notify-text"><span class="notify-title">A chat needs action</span><span class="hint">An approval or a question waits for you, or Computer Use asks to control an app.</span></span>
+        <label class="switch"><input name="notifyAction" type="checkbox" role="switch"><span class="slider"></span></label>
+      </div>
+      <div class="notify-row sub">
+        <span class="notify-text"><span class="notify-title">A chat finished its task</span></span>
+        <label class="switch"><input name="notifyDone" type="checkbox" role="switch"><span class="slider"></span></label>
+      </div>
+      <div class="notify-row sub">
+        <span class="notify-text"><span class="notify-title">Limit reached</span><span class="hint">The AI's usage limit or the chat's token budget is used up.</span></span>
+        <label class="switch"><input name="notifyLimit" type="checkbox" role="switch"><span class="slider"></span></label>
+      </div>
+      <div class="notify-row sub">
+        <span class="notify-text"><span class="notify-title">Limit reset</span><span class="hint">When the limit that stopped a chat resets, so the chat can go on. Needs the reset time: from Settings → Usage or the limit message.</span></span>
+        <label class="switch"><input name="notifyReset" type="checkbox" role="switch"><span class="slider"></span></label>
+      </div>
+      <div class="notify-row sub">
+        <span class="notify-text"><span class="notify-title">An error occurred</span></span>
+        <label class="switch"><input name="notifyError" type="checkbox" role="switch"><span class="slider"></span></label>
+      </div>
+      <div class="dialog-actions">
+        <div id="notify-access" class="notify-access" hidden>
+          <button type="button" id="notify-access-ask" class="ghost small" hidden>Allow notifications</button>
+          <button type="button" id="notify-access-settings" class="ghost small" hidden>Open System Settings</button>
+          <span id="notify-access-granted" class="notify-access-ok" hidden>✓ macOS allows notifications</span>
+          <span id="notify-access-denied" class="hint" hidden>Notifications are off for Model Loom in macOS.</span>
+        </div>
         <button type="button" class="ghost" data-close>Close</button>
       </div>
     </section>

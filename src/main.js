@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, powerSaveBlocker, protocol, safeStorage, session as electronSession, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, session as electronSession, shell, Tray } from 'electron';
 import { forkSession, getSessionInfo, getSessionMessages, listSessions, query, renameSession, tagSession } from '@anthropic-ai/claude-agent-sdk';
 import { agentBaseUrl, CONTEXT_WINDOW_HEADER, MAX_THINKING_HEADER, OLD_THINKING_HEADER, REPLY_CAP, REPLY_ROOM_HEADER, setSpeedLog, setTemplateDir, trimsHistory } from './relay.js';
 import { COMPACT_SHARE_HEADER } from './relay-compact.js';
@@ -80,6 +80,7 @@ function getComputer() {
       const text = computerTexts(settings?.language);
       return { message: text.notice, stop: `${text.stop}: ${computerStopLabel}`, language: text.language };
     } }),
+    activeChanged: () => updateTray(),
     saved: {
       load: () => fs.existsSync(grantsFile) ? JSON.parse(fs.readFileSync(grantsFile, 'utf8')) : {},
       save: data => fs.writeFileSync(grantsFile, JSON.stringify(data), { mode: 0o600 }),
@@ -88,6 +89,7 @@ function getComputer() {
       : path.join(here, '..', 'build', 'computer-use', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'computer-use.exe' : 'computer-use'),
     approve: async (target, signal) => {
       if (signal.aborted) return 'deny';
+      notifyComputerApproval(target.name);
       showWindow();
       return requestComputerPermission({ parent: window, target, signal, language: settings?.language, stopLabel: computerStopLabel });
     },
@@ -1110,6 +1112,7 @@ function usageChanged() {
   usageTimer = setTimeout(() => {
     usageTimer = null;
     send('usage:changed', {});
+    refreshTrayUsage();
   }, 1000);
 }
 // What a provider itself reports about an AI's key, next to Model Loom's own count. OpenRouter (GET /api/v1/key):
@@ -1164,7 +1167,8 @@ limitReporters.push({
 });
 const reporterOf = (ai) => limitReporters.find((r) => r.test(ai));
 limitReporters.push({ source: 'codex', name: 'ChatGPT', test: ai => ai.format === 'codex', read: (_ai, fresh) => codexUsage.read(fresh) });
-ipcMain.handle('usage:reported', async () => {
+ipcMain.handle('usage:reported', () => reportedUsage());
+async function reportedUsage() {
   // An AI on the signed-in Anthropic account shows the plan always, as Claude Code does; others when asked to.
   const ais = settings.providers.filter((ai) => reporterOf(ai) && (ai.limits?.fromApi || ['claude', 'codex'].includes(reporterOf(ai).source)));
   const reports = await Promise.all(ais.map(async (ai) => {
@@ -1172,7 +1176,7 @@ ipcMain.handle('usage:reported', async () => {
     return { id: ai.id, name: ai.name, source: reporter.source, title: `${ai.name} · ${reporter.name}`, ...(await reporter.read(ai)) };
   }));
   return reports.filter((r) => r.windows?.length || r.notes?.length);
-});
+}
 // Check (Settings → AI → Limits): asks the provider now, with the card's own address, key and model (saved or not).
 // Check also brings the limits the server states, to fill the card's fields: the model's context window and longest
 // reply from the model list, and OpenRouter's request limits for its free models.
@@ -1630,6 +1634,71 @@ ipcMain.handle('skills:create', kindCall('skills', ({ id }) => {
   else createSkill(id);
   return allSkills();
 }));
+// Settings → Notifications: saved at once, like the switches of other tabs that have no Save button.
+ipcMain.handle('settings:notifications', (_event, next) => {
+  settings = saveSettings({ ...settings, notifications: { ...settings.notifications, ...next } });
+  return settings.notifications;
+});
+// macOS's own switch for Model Loom's notifications (System Settings → Notifications), through a small addon
+// (src/native/notify-permission.mm): 'authorized', 'provisional', 'denied', 'notDetermined', or 'unsupported'
+// elsewhere. Asking again after a "Don't Allow" is not possible: System Settings opens at Model Loom's page instead.
+let notifyPermission;
+function notifyPermissionAddon() {
+  if (notifyPermission !== undefined) return notifyPermission;
+  notifyPermission = null;
+  if (process.platform !== 'darwin') return null;
+  const file = app.isPackaged ? path.join(process.resourcesPath, 'notify-permission', 'notify-permission.node')
+    : path.join(here, '..', 'build', 'notify-permission', `${process.platform}-${process.arch}`, 'notify-permission.node');
+  try {
+    notifyPermission = createRequire(import.meta.url)(file);
+  } catch (error) {
+    console.error('notify-permission:', error.message);
+  }
+  return notifyPermission;
+}
+ipcMain.handle('notifications:permission', async () => {
+  if (process.platform === 'win32') return 'systemSettings';
+  return (await notifyPermissionAddon()?.status()) || 'unsupported';
+});
+ipcMain.handle('notifications:request', async () => {
+  if (process.platform === 'win32') {
+    await shell.openExternal('ms-settings:notifications');
+    return 'systemSettings';
+  }
+  const addon = notifyPermissionAddon();
+  if (!addon) return 'unsupported';
+  const now = await addon.status();
+  if (now !== 'denied') return addon.request();
+  await shell.openExternal(`x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=${encodeURIComponent(app.isPackaged ? 'dev.modelloom.desktop' : 'com.github.Electron')}`);
+  return now;
+});
+// A system notification about a chat (it needs the user, finished, hit a limit, failed). A click shows the window
+// and opens that chat. Each one is kept until it closes: a notification left to the garbage collector loses its click.
+const shownNotifications = new Set();
+function showNotification({ title, body, chatId }) {
+  if (!Notification.isSupported()) return false;
+  const silent = settings?.notifications?.sound === false;
+  const note = new Notification({ title: String(title || 'Model Loom'), body: String(body || '').slice(0, 300), silent });
+  shownNotifications.add(note);
+  const forget = () => shownNotifications.delete(note);
+  note.on('click', () => {
+    forget();
+    showWindow();
+    if (chatId && window && !window.isDestroyed()) window.webContents.send('notification:open', chatId);
+  });
+  note.on('close', forget);
+  note.show();
+  return true;
+}
+ipcMain.handle('notify', (_event, note) => showNotification(note));
+// Computer Use asks in its own window from here, not in a chat: a notification of the "needs action" kind, unless
+// the window is in front (and the mode is not "always").
+function notifyComputerApproval(name) {
+  const prefs = settings?.notifications || {};
+  if (prefs.enabled === false || prefs.action === false) return;
+  if (prefs.when !== 'always' && window && !window.isDestroyed() && window.isFocused()) return;
+  showNotification({ title: 'Computer Use', body: computerTexts(settings?.language).allow(name) });
+}
 ipcMain.handle('settings:hourly-limits', (_event, { on }) => {
   settings = saveSettings({ ...settings, hourlyLimits: !!on });
   return settings.hourlyLimits;
@@ -2958,27 +3027,97 @@ function showWindow() {
 let tray = null;
 let quitting = false;
 const TRAY_LABELS = {
-  en: ['Open Model Loom', 'Quit Model Loom'], uk: ['Відкрити Model Loom', 'Вийти з Model Loom'],
-  de: ['Model Loom öffnen', 'Model Loom beenden'], es: ['Abrir Model Loom', 'Salir de Model Loom'],
-  fr: ['Ouvrir Model Loom', 'Quitter Model Loom'], it: ['Apri Model Loom', 'Esci da Model Loom'],
-  pl: ['Otwórz Model Loom', 'Zamknij Model Loom'], pt: ['Abrir Model Loom', 'Sair do Model Loom'],
-  ko: ['Model Loom 열기', 'Model Loom 종료'], tr: ["Model Loom'u aç", "Model Loom'dan çık"],
+  en: ['Open Model Loom', 'Quit Model Loom', 'Usage', 'No usage limits to show', 'Resets'],
+  uk: ['Відкрити Model Loom', 'Вийти з Model Loom', 'Використання', 'Немає лімітів для показу', 'Скидання'],
+  de: ['Model Loom öffnen', 'Model Loom beenden', 'Nutzung', 'Keine Nutzungslimits', 'Zurückgesetzt in'],
+  es: ['Abrir Model Loom', 'Salir de Model Loom', 'Uso', 'No hay límites de uso', 'Se restablece en'],
+  fr: ['Ouvrir Model Loom', 'Quitter Model Loom', 'Utilisation', 'Aucune limite d’utilisation', 'Réinitialisation dans'],
+  it: ['Apri Model Loom', 'Esci da Model Loom', 'Utilizzo', 'Nessun limite di utilizzo', 'Si azzera tra'],
+  pl: ['Otwórz Model Loom', 'Zamknij Model Loom', 'Użycie', 'Brak limitów użycia', 'Reset za'],
+  pt: ['Abrir Model Loom', 'Sair do Model Loom', 'Utilização', 'Sem limites de utilização', 'Repõe em'],
+  ko: ['Model Loom 열기', 'Model Loom 종료', '사용량', '표시할 사용 한도 없음', '초기화까지'],
+  tr: ["Model Loom'u aç", "Model Loom'dan çık", 'Kullanım', 'Gösterilecek kullanım sınırı yok', 'Sıfırlanma'],
 };
+// The Usage submenu: the limits each connected AI's provider reports (as Settings → Usage shows them) and Model
+// Loom's own token limits. Read in the background, at most once a minute for the Claude plan (claudePlanLimits),
+// so the menu opens at once with the last values.
+let trayUsage = { reported: [], own: [] };
+let trayUsageReading = null;
+function refreshTrayUsage() {
+  if (!tray || trayUsageReading) return;
+  trayUsageReading = Promise.all([
+    reportedUsage().catch(() => trayUsage.reported),
+    Promise.resolve().then(() => settings.providers.map((p) => ({ id: p.id, name: p.name, ...usageOf(p.id) })).filter((u) => u.limit)).catch(() => trayUsage.own),
+  ]).then(([reported, own]) => {
+    const next = { reported, own };
+    if (JSON.stringify(next) === JSON.stringify(trayUsage)) return;   // no rebuild under an open menu for nothing
+    trayUsage = next;
+    updateTray();
+  })
+    .finally(() => { trayUsageReading = null; });
+}
+const shortSpan = (ms) => {
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  return minutes < 60 ? `${minutes}m` : minutes < 48 * 60 ? `${Math.round(minutes / 60)}h` : `${Math.round(minutes / 1440)}d`;
+};
+function usageMenu(resetsWord, noneText) {
+  const line = (label, percent, resetsAt, detail) => [label, `${Math.round(percent)}%`, detail,
+    resetsAt > Date.now() ? `${resetsWord} ${shortSpan(resetsAt - Date.now())}` : ''].filter(Boolean).join(' · ');
+  // Disabled items are drawn grey and hard to read, so the rows stay enabled and open the window. The AI's name is
+  // a section header on macOS 14+ (Darwin 23+), a plain row elsewhere.
+  const header = process.platform === 'darwin' && Number(os.release().split('.')[0]) >= 23;
+  const items = [];
+  const seen = new Set();
+  const group = (title, rows, id) => {
+    const key = JSON.stringify([title, rows]);
+    if (!rows.length || seen.has(key)) return;   // two AIs on one account report the same limits once
+    seen.add(key);
+    if (items.length) items.push({ type: 'separator' });
+    const click = () => openUsageSettings(id);
+    items.push(header ? { type: 'header', label: title } : { label: title, click },
+      ...rows.map((label) => ({ label, click })));
+  };
+  for (const report of trayUsage.reported) group(report.title || report.name,
+    [...(report.windows || []).map((w) => line(w.label, w.percent, w.resetsAt, w.detail)), ...(report.notes || [])], report.id);
+  for (const u of trayUsage.own) group(`${u.name} · Model Loom`,
+    [line(`${u.used.toLocaleString('en')} / ${u.limit.toLocaleString('en')}`, (u.used / u.limit) * 100, u.resetsAt)], u.id);
+  return items.length ? items : [{ label: noneText, click: () => openUsageSettings() }];
+}
+// A limit row in the tray's Usage submenu opens Settings → Usage at that AI's card. A window made just now gets the
+// action once its page has loaded.
+function openUsageSettings(aiId) {
+  const fresh = !window || window.isDestroyed();
+  showWindow();
+  const action = aiId ? `usage:${aiId}` : 'usage';
+  if (fresh) window.webContents.once('did-finish-load', () => setTimeout(() => send('app:action', action), 800));
+  else send('app:action', action);
+}
 function trayMenu() {
-  const [open, quit] = TRAY_LABELS[settings?.language] || TRAY_LABELS.en;
-  return Menu.buildFromTemplate([
+  const [open, quit, usage, none, resets] = TRAY_LABELS[settings?.language] || TRAY_LABELS.en;
+  const menu = Menu.buildFromTemplate([
     { label: open, click: showWindow },
-    ...(['darwin', 'win32'].includes(process.platform) ? [{ label: `${computerTexts(settings?.language).tray} (${computerStopLabel})`, click: stopComputerUse }] : []),
+    ...(['darwin', 'win32'].includes(process.platform) ? [{ label: `${computerTexts(settings?.language).tray} (${computerStopLabel})`, enabled: !!computer?.active, click: stopComputerUse }] : []),
+    { type: 'separator' },
+    { label: usage, submenu: usageMenu(resets, none) },
     { type: 'separator' },
     { label: quit, click: () => { quitting = true; app.quit(); } },
   ]);
+  // Opening the menu asks for fresh limits; they show the next time it opens.
+  menu.on('menu-will-show', () => refreshTrayUsage());
+  return menu;
+}
+function updateTray() {
+  if (tray && !tray.isDestroyed()) tray.setContextMenu(trayMenu());
 }
 function createTray() {
-  const size = process.platform === 'darwin' ? 18 : 16;
-  const image = nativeImage.createFromPath(path.join(here, 'renderer', 'icon.png')).resize({ width: size, height: size });
+  const isMac = process.platform === 'darwin';
+  const file = isMac ? 'tray-icon-mac.png' : 'tray-icon.png';
+  const image = nativeImage.createFromPath(path.join(here, 'renderer', file));
+  if (isMac) image.setTemplateImage(true);
   tray = new Tray(image);
   tray.setToolTip('Model Loom');
   tray.setContextMenu(trayMenu());
+  refreshTrayUsage();
   if (process.platform !== 'darwin') tray.on('click', showWindow);
 }
 // One copy at a time: starting it again brings the open window forward.
@@ -3087,6 +3226,8 @@ if (primary) {
   loadLoginPath();
 
   app.whenReady().then(() => {
+    // Match the AppUserModelID placed on the Start Menu shortcut by the NSIS installer.
+    if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId('dev.modelloom.desktop');
     // Requests a day are counted in the pacing proxy; the ring and Settings → Usage hear of each one.
     setPaceStore(path.join(app.getPath('userData'), 'requests-today.json'), () => usageChanged());
     try { migration = migrateLegacyKeys(app, safeStorage); } catch (error) { console.error('Model Loom: could not move the API keys:', error); }

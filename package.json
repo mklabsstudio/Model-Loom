@@ -1,7 +1,7 @@
 {
   "name": "model-loom",
   "productName": "Model Loom",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Desktop workspace for AI agents: local and online models in one team, with images, video and audio",
   "license": "MIT",
   "private": true,
@@ -9,8 +9,8 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "preapp": "node scripts/build-computer-use.mjs",
-    "prestart": "node scripts/build-computer-use.mjs",
+    "preapp": "node scripts/build-computer-use.mjs && node scripts/build-notify-permission.mjs",
+    "prestart": "node scripts/build-computer-use.mjs && node scripts/build-notify-permission.mjs",
     "build:computer": "node scripts/build-computer-use.mjs",
     "test:computer": "node --experimental-test-module-mocks --test tests/computer-use.test.mjs tests/computer-permissions.test.mjs",
     "test:computer:cursor": "node --experimental-test-module-mocks --test tests/computer-cursor.test.mjs tests/computer-notice.test.mjs",

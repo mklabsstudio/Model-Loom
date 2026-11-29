@@ -43,6 +43,7 @@ const DEFAULTS = {
   keepAwakeOnBattery: false,           // ...also on battery power
   autoArchiveDays: 0,                  // a chat with no activity for this many days goes to Archived (0: never)
   summaryNextSteps: true,              // a finished task ends with a short summary and suggested next steps (new chats)
+  notifications: { enabled: true, action: true, done: true, limit: true, reset: true, error: true, when: 'away', sound: true },   // Settings → Notifications
   iosSimulator: false,                 // macOS: chats may build, run and check iOS apps in the iOS Simulator (new chats)
   externalContext: [],                // explicitly selected external skills/agents (source paths), for when claudeDefaults is off
   newSkillsInClaude: false,           // true: Settings → Skills creates new skills in Claude Code's ~/.claude/skills, shared with Claude Code

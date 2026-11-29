@@ -57,8 +57,8 @@ export function nativeRunner(binary) {
 // "Allow in this chat" is kept per saved chat (its stable id from chatKey) in `saved`, so it
 // survives closing the chat tab and restarting the app; release or deleting the chat forgets it.
 export class ComputerUseHost {
-  constructor({ binary, run = nativeRunner(binary), approve, platform = process.platform, ownPid = process.pid, ownPath = process.execPath, cursor = null, notice = null, saved = null }) {
-    Object.assign(this, { run, approve, platform, ownPid, ownPath, cursor, notice, saved });
+  constructor({ binary, run = nativeRunner(binary), approve, platform = process.platform, ownPid = process.pid, ownPath = process.execPath, cursor = null, notice = null, saved = null, activeChanged = null }) {
+    Object.assign(this, { run, approve, platform, ownPid, ownPath, cursor, notice, saved, activeChanged });
     this.queue = Promise.resolve();
     this.sessions = new Set();
     this.chatGrants = new Map();
@@ -101,9 +101,13 @@ export class ComputerUseHost {
   forgetChats() { this.closeChats(); this.chatGrants.clear(); this.savedKeys.clear(); this.persist(); }
   close() { this.closeChats(); this.cursor?.close(); this.notice?.close(); }
   // The on-screen notice is up while any chat's task is using an approved app.
+  // True while any chat's task is controlling the desktop (the notice is up, Stop in the tray menu is enabled).
+  get active() { return [...this.sessions].some(session => session.active); }
   noticeChanged() {
-    try { if ([...this.sessions].some(session => session.active)) this.notice?.show(); else this.notice?.hide(); }
+    const active = this.active;
+    try { if (active) this.notice?.show(); else this.notice?.hide(); }
     catch { /* the notice is only a display; Computer Use works without it */ }
+    try { this.activeChanged?.(active); } catch { /* the tray menu is only a display too */ }
   }
   appKey(app) {
     return this.platform === 'win32' ? path.win32.normalize(app.path).toLowerCase() : JSON.stringify([app.bundleId, app.path]);

@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildComputerUse } from './build-computer-use.mjs';
+import { buildNotifyPermission } from './build-notify-permission.mjs';
 import { describeIdentity, giveOwnUuid, signingIdentity } from './macos-identity.mjs';
 
 export default async function afterPack({ appOutDir, packager, electronPlatformName }) {
@@ -28,6 +29,7 @@ export default async function afterPack({ appOutDir, packager, electronPlatformN
   giveOwnUuid(path.join(app, 'Contents', 'MacOS', productFilename), path.join(app, 'Contents', 'Resources', 'agent-desk-uuid'), uuid);
 
   buildComputerUse({ outDir: path.join(app, 'Contents', 'Resources', 'computer-use'), arch: 'arm64' });
+  buildNotifyPermission({ outDir: path.join(app, 'Contents', 'Resources', 'notify-permission'), arch: 'arm64' });
 
   const identity = signingIdentity();
   execFileSync('codesign', ['--force', '--deep', '--sign', identity, app], { stdio: 'inherit' });

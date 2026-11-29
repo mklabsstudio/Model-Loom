@@ -1,3 +1,26 @@
+# Model Loom 0.3.1
+Released 2026-11-29.
+
+Added a notification system and a richer menu bar (tray) menu.
+
+## Notifications
+
+- **Added system notifications about chats:** when a chat needs action (an approval or a question waits for you), finishes its task, reaches a limit, its limit resets so it can go on, or an error occurs.
+- **Added Settings → Notifications:** turn notifications on or off, pick which events to show, when to show them (when the chat is not on screen, only when Model Loom is in the background, or always) and sound. Changes apply right away.
+- **Click to open:** a click on a notification brings up Model Loom and opens that chat.
+- **macOS permission check:** the tab shows whether macOS allows notifications for Model Loom, with **Allow notifications** or **Open System Settings** when they are off.
+- **Computer Use approvals** now come as a notification when Model Loom is not in front.
+
+## Menu bar (tray)
+
+- **Added a Usage submenu:** the limits reported by each connected AI provider and Model Loom's own token limits, with their reset times.
+- **Added Stop Computer Use** to the tray menu, enabled while a chat is controlling the desktop.
+- New tray icons for macOS and Windows.
+
+## Other
+
+- Translations of the new texts in all app languages.
+
 # Model Loom 0.3.0
 Released 2026-11-29.
 

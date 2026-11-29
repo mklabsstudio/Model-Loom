@@ -36,6 +36,10 @@
     --faint: #9a968c;
     --accent: #c96442;
     --accent-soft: rgb(201 100 66 / 0.1);
+    --accent-text: #ffffff;
+    --ok: #5f9a5a;
+    --warn: #b98a2e;
+    --bad: #c94f4f;
     --code: #f4f2ec;
     --shadow: 0 8px 28px rgb(60 50 30 / 0.12);
     color-scheme: light;
@@ -610,6 +614,8 @@ details > summary::-webkit-details-marker { display: none; }
 .usage-sep { height: 1px; background: var(--border-soft); margin: 4px 0 12px; }
 .usage-list { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 16px; }
 .usage-card { border: 1px solid var(--border-soft); border-radius: 12px; padding: 12px 14px; }
+.usage-card { transition: border-color .3s, box-shadow .3s; }
+.usage-card.usage-card-focus { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
 .usage-card-name { font-weight: 600; margin-bottom: 8px; }
 .usage-card .usage-row { margin-bottom: 4px; }
 .usage-other { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
@@ -1546,7 +1552,18 @@ dialog.skill-picker { width: min(520px, 92vw); padding: 18px 18px 12px; }
 /* Settings: one size for every tab (the largest, the Multi AI and AI lists), so switching tabs does not
    resize the dialog; a tab's content scrolls inside and its buttons stay at the bottom. */
 #settings-dialog[open] { width: min(920px, 94vw); height: min(760px, 90vh); display: flex; flex-direction: column; }
-#settings-dialog .settings-head { flex-shrink: 0; gap: 16px; }
+/* The title above the tab bar, not beside it: longer translated tab names get the dialog's full width and wrap to a
+   second row instead of running under the title. */
+#settings-dialog .settings-head { flex-shrink: 0; gap: 10px; flex-direction: column; align-items: center; }
+#settings-dialog .settings-head h2 { margin: 0; text-align: center; }
+#settings-dialog .settings-head .tabs { flex-wrap: wrap; max-width: 100%; overflow: visible; justify-content: center; }
+.notifications-panel { gap: 0; }
+.notify-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 11px 0; border-bottom: 1px solid var(--border-soft); }
+.notify-row.sub { padding-left: 20px; }
+.notify-row:has(+ .dialog-actions) { border-bottom: none; }
+.notify-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.notify-title { font-size: 13px; color: var(--text); }
+.notify-text .hint { margin: 0; }
 #settings-dialog h2 { white-space: nowrap; }
 #settings-dialog .tab-panel { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
 /* macOS draws its scrollbar over the content: a strip taken from the dialog's padding keeps it off the cards and
@@ -1558,6 +1575,9 @@ dialog.skill-picker { width: min(520px, 92vw); padding: 18px 18px 12px; }
 #settings-dialog .ai-panel > * { flex-shrink: 0; }
 .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .tab { white-space: nowrap; flex-shrink: 0; }
+.tab { display: inline-grid; }
+.tab > span { grid-area: 1 / 1; text-align: center; }
+.tab-bold { font-weight: 600; visibility: hidden; }
 
 /* Room above the panel's sticky buttons when a new card scrolls into view. */
 #settings-dialog .ai-card { scroll-margin-bottom: 72px; }
@@ -1685,3 +1705,8 @@ dialog.search-dialog:not([open]) { display: none; }
   .tab, .appearance-nav-item { transition: none; }
 }
 .chats-browser-date { min-width: 84px; text-align: right; font-variant-numeric: tabular-nums; }   /* the eye and dates stay in one column */
+.notify-row.off .notify-text { opacity: 0.5; }
+.notify-access { margin-right: auto; display: flex; align-items: center; gap: 10px; }
+.notify-access .hint { margin: 0; }
+.notify-access-ok { font-size: 13px; color: var(--muted); }
+.notify-row select { width: auto; max-width: 50%; margin: 0; flex-shrink: 0; }

@@ -173,6 +173,86 @@
   const active = () => state.sessions.get(state.activeId);
 
   // A chat that ends while the user is looking at it is already seen.
+  // Settings → Notifications: a system notification about a chat, unless that chat is on screen with the window in
+  // front. One per turn's end: a limit or an error is not followed by "finished".
+  const NOTIFY_TEXT = {
+    action: 'Needs action: an approval or a question waits for you',
+    done: 'Finished the task',
+    limit: 'Limit reached',
+    reset: 'The limit has reset: the chat can go on',
+    error: 'An error occurred',
+  };
+  // When (Settings → Notifications → Show): 'away' (default) unless the chat is on screen with the window in front,
+  // 'background' only while Model Loom is not in front, 'always' even for the chat on screen.
+  function notifyHidden(session, when) {
+    if (when === 'always') return false;
+    if (when === 'background') return document.hasFocus();
+    return session.id === state.activeId && document.hasFocus();
+  }
+  // A chat's own kind of notice: "needs action" can come many times a turn; the end of a turn only once (a limit or an
+  // error is not followed by "finished"); "the limit has reset" once per limit.
+  const notifySdk = new Map();            // notification's chat id → its chat file, to open it after Auto-close
+  const isLimitBanner = (text) => /^\s*you(?:['’]ve| have)?\s+(?:hit|reached)\s+(?:your|the)\b[^\n]*\blimit\b[^\n]*\bresets?\b/i.test(text);
+  const isLimitError = (text, code) => /^(?:rate[_-]limit(?:[_-]error)?|usage[_-]?limit[_-]?exceeded)$/i.test(code || '')
+    || /\b(?:hit|reached) your\b.*\blimit\b|\busage limit\b|\brate limit\b|\btoo many requests\b/i.test(text);
+
+  function notifyResult(session, failed, detail, code) {
+    if (isLimitBanner(detail) || (failed && isLimitError(detail, code))) notify(session, 'limit', detail);
+    else notify(session, failed ? 'error' : 'done', failed ? detail : '');
+  }
+
+  function notify(session, kind, detail = '') {
+    const prefs = state.settings?.notifications || {};
+    if (kind === 'limit') watchLimitReset(session, detail);
+    const turnEnd = !['action', 'reset'].includes(kind);
+    if (turnEnd && session.notified) return;
+    if (turnEnd) session.notified = kind;
+    if (prefs.enabled === false || prefs[kind] === false || notifyHidden(session, prefs.when)) return;
+    const text = String(detail || '').replace(/\s+/g, ' ').trim();
+    const label = window.i18n?.t(NOTIFY_TEXT[kind]) ?? NOTIFY_TEXT[kind];
+    const body = text ? `${label}: ${text}` : label;
+    if (session.sdkId) notifySdk.set(session.id, session.sdkId);
+    window.desk.notify({ title: session.title || 'Model Loom', body, chatId: session.id }).catch(() => {});
+  }
+  window.desk.onNotificationOpen((chatId) => {
+    if (state.sessions.has(chatId)) return activate(chatId);
+    const sdkId = notifySdk.get(chatId);
+    const entry = sdkId && chatEntries().find((e) => e.sdkId === sdkId);
+    if (entry) openEntry(entry);
+  });
+
+  // "The limit has reset": when a chat stops at a limit, the time it ends is taken from the usage windows of the chat's
+  // AI (Settings → Usage: the latest reset among the used-up ones), else from the limit's own text ("resets 3pm",
+  // "resets 15:30"). No time known: no notice. A new turn of the chat (sent anyway, or with another AI) cancels it.
+  const resetTimers = new Map();          // chat id → timer
+  function resetTimeFromText(text) {
+    const m = /\bresets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i.exec(text || '');
+    if (!m) return 0;
+    let hour = Number(m[1]) % (m[3] ? 12 : 24);
+    if (m[3]?.toLowerCase() === 'pm') hour += 12;
+    const at = new Date();
+    at.setHours(hour, Number(m[2] || 0), 0, 0);
+    if (at.getTime() <= Date.now()) at.setDate(at.getDate() + 1);
+    return at.getTime();
+  }
+  function watchLimitReset(session, text) {
+    clearTimeout(resetTimers.get(session.id));
+    resetTimers.delete(session.id);
+    const provider = session.provider || state.settings?.activeProvider || '';
+    const ids = new Set(provider.startsWith(MULTI)
+      ? (state.settings.multis || []).find((m) => MULTI + m.id === provider)?.members.map((m) => m.provider) || []
+      : [provider]);
+    const now = Date.now();
+    const used = limitWindows().filter((w) => ids.has(w.id) && w.percent >= 100 && w.resetsAt > now);
+    const at = used.length ? Math.max(...used.map((w) => w.resetsAt)) : resetTimeFromText(text);
+    if (!(at > now)) return;
+    // setTimeout holds at most ~24.8 days; a weekly limit fits.
+    resetTimers.set(session.id, setTimeout(() => {
+      resetTimers.delete(session.id);
+      notify(session, 'reset');
+    }, Math.min(at - now + 30_000, 2 ** 31 - 1)));
+  }
+
   function markUnseen(session) {
     session.unread = !(session.id === state.activeId && document.hasFocus());
   }
@@ -184,7 +264,15 @@
   });
 
   function setStatus(session, status) {
+    const was = session.status;
     session.status = status;
+    // A new turn may notify again; a limit or an error already told about stands for the turn's end.
+    if (status === 'running' && was !== 'waiting') {
+      session.notified = '';
+      clearTimeout(resetTimers.get(session.id));
+      resetTimers.delete(session.id);
+    }
+    if (status === 'waiting' && was !== 'waiting') notify(session, 'action');
     reportWorking();
     if (!['starting', 'running', 'waiting'].includes(status)) clearImageGenerations(session);
     if (session.id === state.activeId) updateHeader();
@@ -380,9 +468,13 @@
       }
       nodes.push(head);
       const draft = folder && hasFolderDraft(folder);
-      if ((!closed && entries) || draft) {
+      // The chat open now (the last one opened) stays in view under its folded section, as a draft does; it goes when
+      // another chat or a new one is opened, or when the chat is closed (by hand or by Auto-close).
+      const current = closed && entries?.find((entry) => entry.session && entry.session.id === state.activeId && state.sessions.has(entry.session.id));
+      if ((!closed && entries) || draft || current) {
         const list = el('ul', `list${sub ? ' sub' : ''}`);
         if (draft) list.append(folderDraftRow(folder));
+        if (current) list.append(chatRow(current));
         if (!closed) {
           const limit = limited(key) && expandedSection !== key ? FOLDER_SHOWN : Infinity;
           // An expanded folder marks its first row past the newest ones: "Show less" folds the list up to it.
@@ -937,7 +1029,10 @@
   const renderOpenList = renderChatList;
 
   function runAppAction(action) {
-    if (document.querySelector('dialog[open]')) return;
+    // The tray's Usage rows also reach Settings when it is already open (only switching the tab there).
+    const open = document.querySelector('dialog[open]');
+    if ((action === 'usage' || action.startsWith('usage:')) && (!open || open.id === 'settings-dialog')) return openUsageSettings(action.slice(6));
+    if (open) return;
     if (action === 'new-session') $('new-session').click();
     else if (action === 'search') openSearch();
     else if (action === 'settings' || action === 'about') {
@@ -2287,7 +2382,7 @@
     if (!blocks.length || blocks.some((block) => block.type !== 'text')) return null;
     const text = blocks.map((block) => block.text).join('\n').trim();
     if (!text) return null;
-    const limit = flags.error === 'rate_limit' || /\b(hit|reached) your\b.*\blimit\b|usage limit|rate limit/i.test(text);
+    const limit = isLimitError(text, flags.error);
     const error = limit || !!flags.error || !!flags.isApiErrorMessage || /^API Error/i.test(text);
     return { text, label: limit ? 'Limit' : error ? 'Error' : 'Note', bad: error };
   }
@@ -3815,10 +3910,16 @@
   $('context-card').addEventListener('mouseleave', leaveCard);
 
   // Settings → Usage: every AI with limits, its usage limit as bars with the reset, and its other limits.
-  function openUsageSettings() {
+  // aiId (from the tray's Usage submenu): scrolls to that AI's card and marks it for a moment.
+  function openUsageSettings(aiId) {
     $('context-card').hidden = true;
-    $('open-settings').click();
+    if (!$('settings-dialog').open) $('open-settings').click();   // reopening would reset unsaved fields
     showTab('usage');
+    const card = aiId && [...$('usage-list').querySelectorAll('.usage-card')].find((c) => c.dataset.ai === aiId);
+    if (!card) return;
+    card.scrollIntoView({ block: 'center' });
+    card.classList.add('usage-card-focus');
+    setTimeout(() => card.classList.remove('usage-card-focus'), 1600);
   }
   const usageSections = [];         // cards above the AIs (e.g. a signed-in plan's limits)
   $('hourly-limits').onchange = async (event) => {
@@ -3837,6 +3938,7 @@
     }
     list.replaceChildren(...sections, ...limited.map((p) => {
       const card = el('div', 'usage-card');
+      card.dataset.ai = p.id;
       card.append(el('div', 'usage-card-name', escapeHtml(p.name)));
       for (const w of windows.filter((x) => x.id === p.id)) card.append(usageRow(w, false));
       const report = state.reported.find((r) => r.id === p.id);
@@ -3926,6 +4028,7 @@
         if ((event.error || event.isApiErrorMessage || event.message.model === '<synthetic>') && isContextOverflow(said)) offerCompress(session, said);
         const notice = systemAnswer(event.message, event);
         if (notice) {
+          if (notice.bad) notify(session, notice.label === 'Limit' ? 'limit' : 'error', notice.text);
           clearPending(session);
           addSystemAnswer(session, notice);
           break;
@@ -3958,7 +4061,7 @@
         session.blocks.clear();
         const stopped = session.stopping;
         session.stopping = false;
-        const why = event.result || (event.subtype === 'success' ? 'error' : event.subtype);
+        const why = event.result || (event.errors || []).join(' ') || (event.subtype === 'success' ? 'error' : event.subtype);
         const line = stopped ? `Stopped · ${durationText(event.duration_ms || 0)}` : event.is_error ? `Stopped: ${why}` : turnLine(event.duration_ms || 0, event.num_turns || 0);
         // A result with no step at all (a command Claude Code answered itself) gets no "0s · 0 steps" line.
         if (stopped || event.is_error || event.num_turns) session.view.append(el('div', `divider${event.is_error && !stopped ? ' failed' : ''}`, escapeHtml(line)));
@@ -3973,6 +4076,7 @@
           keepNotice(session, { kind: 'line', text });
         }
         if (event.subtype === 'success' && !event.is_error) offerNextStep(session, String(event.result || ''), stopped);
+        if (!stopped) notifyResult(session, event.is_error, why, event.error || event.subtype);
         markUnseen(session);
         session.lastActivity = Date.now();
         setStatus(session, 'idle');
@@ -4032,6 +4136,7 @@
         // (refused: no answer will come, so the turn ends here and Stop gives way to Send).
         clearPending(session);
         session.view.append(el('div', 'divider failed', escapeHtml(event.text)));
+        notify(session, 'limit', event.text);
         // Not refused: main.js stopped the turn itself, and the chat file marks it "[Request interrupted by user]".
         keepNotice(session, { kind: 'line', text: event.text, ...(event.refused ? {} : { stops: true }) });
         if (event.refused) closeTurn(session, Date.now());
@@ -4040,6 +4145,7 @@
       case 'error':
         clearPending(session);
         session.view.append(el('div', 'divider failed', escapeHtml(`Error: ${event.message}`)));
+        notifyResult(session, true, event.message, event.error);
         if (isContextOverflow(event.message)) offerCompress(session, event.message);
         markUnseen(session);
         setStatus(session, 'error');
@@ -5032,6 +5138,7 @@
     if (name === 'multi') renderMultiList();
     if (name === 'plugins') renderPlugins();
     if (name === 'licenses') renderLicenses();
+    if (name === 'notifications') renderNotifications();
     // What is already known shows at once; reading the plans again (Claude Code's /usage) can take many seconds,
     // and refreshUsage redraws the tab when it is done.
     if (name === 'usage') {
@@ -5235,7 +5342,63 @@
     }
     return block;
   }
-  for (const tab of document.querySelectorAll('.tab')) tab.onclick = () => { if (!tab.disabled) showTab(tab.dataset.tab); };
+  for (const tab of document.querySelectorAll('.tab')) {
+    // The active tab is bold and bold text is wider: a hidden bold copy of the label keeps every tab at its
+    // bold width, so switching tabs does not resize the tab bar. Both copies are text nodes, translated alike.
+    const label = el('span', 'tab-label', tab.textContent.trim());
+    const bold = el('span', 'tab-bold', tab.textContent.trim());
+    bold.setAttribute('aria-hidden', 'true');
+    tab.replaceChildren(label, bold);
+    tab.onclick = () => { if (!tab.disabled) showTab(tab.dataset.tab); };
+  }
+
+  // ---------------------------------------------------------------- Settings → Notifications
+
+  const NOTIFY_INPUTS = { enabled: 'notifyEnabled', sound: 'notifySound', action: 'notifyAction', done: 'notifyDone', limit: 'notifyLimit', reset: 'notifyReset', error: 'notifyError' };
+  // Bottom left of the tab: macOS's own permission. Granted: a line saying so. Not asked yet: a button that brings up
+  // the system's prompt. Denied: a button to System Settings (macOS asks only once). Checked again when the window
+  // comes back to the front, so a change made in System Settings shows at once.
+  async function renderNotifyAccess() {
+    const status = await window.desk.notifyPermission().catch(() => 'unsupported');
+    $('notify-access').hidden = status === 'unsupported';
+    $('notify-access-granted').hidden = !['authorized', 'provisional'].includes(status);
+    $('notify-access-ask').hidden = status !== 'notDetermined';
+    $('notify-access-denied').hidden = status !== 'denied';
+    $('notify-access-settings').hidden = !['denied', 'systemSettings'].includes(status);
+  }
+  $('notify-access-ask').onclick = $('notify-access-settings').onclick = async () => {
+    await window.desk.requestNotifyPermission().catch(() => {});
+    renderNotifyAccess();
+  };
+  window.addEventListener('focus', () => {
+    if ($('settings-dialog').open && !document.querySelector('[data-panel="notifications"]').hidden) renderNotifyAccess();
+  });
+
+  function renderNotifications() {
+    renderNotifyAccess();
+    const panel = document.querySelector('[data-panel="notifications"]');
+    const prefs = state.settings?.notifications || {};
+    for (const [key, name] of Object.entries(NOTIFY_INPUTS)) {
+      const input = panel.querySelector(`input[name="${name}"]`);
+      input.checked = prefs[key] !== false;
+      if (key !== 'enabled') {
+        input.disabled = prefs.enabled === false;
+        input.closest('.switch').classList.toggle('disabled', input.disabled);
+        input.closest('.notify-row').classList.toggle('off', input.disabled);
+      }
+      input.onchange = async () => {
+        state.settings.notifications = await window.desk.saveNotifications({ [key]: input.checked });
+        renderNotifications();
+      };
+    }
+    const when = panel.querySelector('select[name="notifyWhen"]');
+    when.value = prefs.when || 'away';
+    when.disabled = prefs.enabled === false;
+    when.closest('.notify-row').classList.toggle('off', when.disabled);
+    when.onchange = async () => {
+      state.settings.notifications = await window.desk.saveNotifications({ when: when.value });
+    };
+  }
 
   // ---------------------------------------------------------------- AI list (Settings → AI)
 
@@ -5316,7 +5479,7 @@
       </div>
       <div class="ai-card-actions">
         <span class="ai-active" data-role="active" hidden>Default for new chats</span>
-        <button type="button" class="ghost small" data-role="remove" ${provider.id ? '' : 'hidden'}>Delete</button>
+        <button type="button" class="ghost small danger" data-role="remove" ${provider.id ? '' : 'hidden'}>Delete</button>
         ${provider.id || editor ? '<button type="button" class="ghost small" data-role="cancel">Cancel</button>' : ''}
         <button type="submit" class="primary small">Save</button>
       </div>
@@ -5876,7 +6039,7 @@
         <div class="multi-members"></div>
         <p class="error" data-role="error" hidden></p>
         <div class="ai-card-actions">
-          <button type="button" class="ghost small" data-role="remove">Delete</button>
+          <button type="button" class="ghost small danger" data-role="remove">Delete</button>
           ${multi.id || editor ? '<button type="button" class="ghost small" data-role="cancel">Cancel</button>' : ''}
           <button type="submit" class="primary small">Save</button>
         </div>
@@ -6536,12 +6699,32 @@
     { id: 'midnight', name: 'Midnight', detail: 'Cool dark blue-gray, blue accent' },
   ];
 
+  // The Windows caption buttons are drawn by the system, outside the page, so a modal dialog's backdrop
+  // (dialog::backdrop in style.css, 40% black) does not cover them; they get the same shade here.
+  const BACKDROP_ALPHA = 0.4;
+  const shade = (hex) => /^#[\da-f]{6}$/i.test(hex)
+    ? `#${[1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - BACKDROP_ALPHA)).toString(16).padStart(2, '0')).join('')}`
+    : hex;
+  let chromeKey = '';
   function updateWindowChrome() {
     if (window.desk.platform !== 'win32') return;
     const styles = getComputedStyle(document.documentElement);
-    window.desk.windowChrome?.({ color: styles.getPropertyValue('--bg').trim(), symbolColor: styles.getPropertyValue('--text').trim() });
+    let color = styles.getPropertyValue('--bg').trim();
+    let symbolColor = styles.getPropertyValue('--text').trim();
+    if (document.querySelector('dialog:modal')) { color = shade(color); symbolColor = shade(symbolColor); }
+    const key = `${color} ${symbolColor}`;
+    if (key === chromeKey) return;
+    chromeKey = key;
+    window.desk.windowChrome?.({ color, symbolColor });
   }
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', updateWindowChrome);
+  if (window.desk.platform === 'win32') {
+    // showModal()/close() toggle the open attribute; a dialog may also be removed while open.
+    const touchesDialog = (node) => node.nodeType === 1 && (node.tagName === 'DIALOG' || node.querySelector?.('dialog[open]'));
+    new MutationObserver((records) => {
+      if (records.some((r) => r.type === 'attributes' ? r.target.tagName === 'DIALOG' : [...r.removedNodes].some(touchesDialog))) updateWindowChrome();
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
+  }
 
   function applyTheme(id) {
     const theme = THEMES.some((t) => t.id === id) ? id : 'system';
