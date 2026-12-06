@@ -87,15 +87,37 @@ function trimCommand(input) {
   return out;
 }
 
+// A chat that ran on GPT keeps its tool steps as text (transcript.js rolloutMessages and claudeEntries write
+// "[tool call name] input" and "[tool result] output"), not as tool_use/tool_result blocks. An old one is trimmed the
+// same way: in chat e06884e2 these texts were 75% of the history and the block-only trim saved 1.9%.
+const TEXT_CALL = /^\[tool call [^\]\n]*\] /;
+const TEXT_RESULT = '[tool result] ';
+function trimTextCall(text) {
+  const head = text.match(TEXT_CALL)[0];
+  const input = text.slice(head.length);
+  return input.length > LONG_COMMAND
+    ? `${head}${input.slice(0, KEPT_COMMAND)}\n[${input.length - KEPT_COMMAND} more characters of this command, run in an earlier step, left out to save context]`
+    : text;
+}
+const trimTextStep = (role, block) => {
+  if (block?.type !== 'text' || typeof block.text !== 'string') return block;
+  if (role === 'assistant' && TEXT_CALL.test(block.text)) return { ...block, text: trimTextCall(block.text) };
+  if (role === 'user' && block.text.startsWith(TEXT_RESULT)) return { ...block, text: TEXT_RESULT + trimOutput(block.text.slice(TEXT_RESULT.length)) };
+  return block;
+};
+
 export function trimSavedMessage(message, { old = false } = {}) {
   if (!Array.isArray(message?.content)) return message;
   if (message.role === 'assistant') {
     const content = message.content
       .filter((block) => block?.type !== 'thinking' && block?.type !== 'redacted_thinking')
-      .map((block) => (old && block?.type === 'tool_use' ? { ...block, input: trimCommand(trimInput(block.name, block.input)) } : block));
+      .map((block) => (old && block?.type === 'tool_use' ? { ...block, input: trimCommand(trimInput(block.name, block.input)) } : block))
+      .map((block) => (old ? trimTextStep('assistant', block) : block));
     return content.length ? { ...message, content } : null;
   }
-  return old ? trimMessage(message) : message;
+  if (!old) return message;
+  const trimmed = trimMessage(message);
+  return { ...trimmed, content: trimmed.content.map((block) => trimTextStep('user', block)) };
 }
 
 // A picture costs the model about 1600 tokens whatever its file size; its base64 text (100k characters and more)

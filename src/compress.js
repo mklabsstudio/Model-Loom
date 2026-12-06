@@ -312,7 +312,7 @@ export function summaryMessage({ summary, facts: f, transcript, keptTail }) {
 }
 
 // Appends the compaction to a chat file: a boundary, the summary, and the tail hung under the summary.
-export function appendCompaction(file, { chain, tail, text, preTokens, postTokens, durationMs }) {
+export function appendCompaction(file, { chain, tail, text, preTokens, postTokens, durationMs, inPlace = false }) {
   const last = chain[chain.length - 1];
   const common = {
     isSidechain: false, userType: last.userType || 'external', entrypoint: last.entrypoint, cwd: last.cwd,
@@ -327,6 +327,7 @@ export function appendCompaction(file, { chain, tail, text, preTokens, postToken
     content: 'Conversation compacted', level: 'info',
     compactMetadata: {
       trigger: 'manual', preTokens, postTokens, cumulativeDroppedTokens: Math.max(0, preTokens - postTokens), durationMs,
+      ...(inPlace && { modelLoomInPlace: true }),
       ...(kept.length && {
         preservedSegment: { headUuid: kept[0], anchorUuid: summaryId, tailUuid: kept[kept.length - 1] },
         preservedMessages: { anchorUuid: summaryId, uuids: kept, allUuids: kept },
@@ -343,7 +344,7 @@ export function appendCompaction(file, { chain, tail, text, preTokens, postToken
 }
 
 // The whole compression of one chat file (a fork made for it). Returns the token counts before and after.
-export async function compressFile(file, { transcript, targetWindow, compressorWindow, maxPart, ask, onProgress, signal, retryDelays }) {
+export async function compressFile(file, { transcript, targetWindow, compressorWindow, maxPart, ask, onProgress, signal, retryDelays, inPlace }) {
   const started = Date.now();
   const chain = activeChain(readChat(file));
   if (!chain.length) throw new Error('The chat has no messages.');
@@ -352,6 +353,6 @@ export async function compressFile(file, { transcript, targetWindow, compressorW
   signal?.throwIfAborted();
   const text = summaryMessage({ summary, facts: facts(head), transcript, keptTail: tail.length > 0 });
   const postTokens = tokensOf(text.length) + tail.reduce((sum, e) => sum + rawTokens(e), 0);
-  appendCompaction(file, { chain, tail, text, preTokens, postTokens, durationMs: Date.now() - started });
+  appendCompaction(file, { chain, tail, text, preTokens, postTokens, durationMs: Date.now() - started, inPlace });
   return { preTokens, postTokens, parts, keptMessages: tail.length };
 }

@@ -485,6 +485,7 @@ details > summary::-webkit-details-marker { display: none; }
 .permission-title { display: flex; align-items: center; gap: 8px; }
 .permission-icon { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--warn); color: #1f1e1d; font-size: 12px; font-weight: 700; }
 .permission pre { background: var(--code); border-radius: 8px; padding: 10px 12px; max-height: 220px; overflow: auto; }
+.permission-reason { color: var(--muted); font-size: 13px; margin: 0 0 8px; overflow-wrap: anywhere; }
 .permission-actions { display: flex; gap: 8px; }
 .allowed { color: var(--ok); }
 .denied { color: var(--bad); }
@@ -944,7 +945,9 @@ dialog h2 { margin: 0; font-size: 17px; }
 .settings-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .tabs { display: flex; gap: 2px; padding: 3px; background: var(--bg); border: 1px solid var(--border-soft); border-radius: 10px; }
 .tab { border: none; background: transparent; color: var(--muted); padding: 5px 14px; border-radius: 7px; font-size: 13px; }
-.tab.active { background: var(--surface-2); color: var(--text); font-weight: 600; }
+.tab:hover { filter: none; }
+.tab:not(.active):not(:disabled):hover { color: var(--text); }
+.tab.active, .tab.active:hover { background: var(--surface-2); color: var(--text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--border); }
 .tab:focus { outline: none; }
 .tab:focus-visible { outline: 2px solid var(--accent-soft); }
 .tab-panel.editing .skills-toolbar, .tab-panel.editing .skill-new, .tab-panel.editing [data-role=footer] { display: none; }
@@ -1424,6 +1427,35 @@ dialog .multi-roles-menu label { flex-direction: row; align-items: center; gap: 
 .multi-roles-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; padding: 6px 4px 2px; margin-top: 4px; border-top: 1px solid var(--border-soft); }
 .multi-roles-heading { grid-column: 1 / -1; padding: 2px 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
 .multi-thinking { grid-column: 1 / -1; margin: 0 6px 2px; }
+.multi-main-info { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; margin-left: 2px; border: 1px solid var(--muted); border-radius: 50%; font-size: 10px; font-weight: 600; line-height: 1; text-transform: none; letter-spacing: 0; cursor: help; vertical-align: 0; }
+.multi-main-info:hover, .multi-main-info:focus-visible { color: var(--text); border-color: var(--text); outline: none; }
+.multi-main-pop { display: none; position: absolute; z-index: 20; top: calc(100% + 6px); left: -6px; width: min(460px, 70vw); padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); font-size: 12px; font-weight: 400; line-height: 1.45; color: var(--text); cursor: default; }
+.multi-main-info:hover .multi-main-pop, .multi-main-info:focus .multi-main-pop { display: grid; gap: 8px; }
+.multi-main-pop-item { display: grid; gap: 2px; }
+.multi-main-pop-item b { font-size: 12px; }
+.multi-main-hint { grid-column: 1 / -1; margin: 0 6px 4px; font-size: 12px; color: var(--muted); }
+dialog .multi-roles-menu label.multi-main-role { font-weight: 600; }
+/* The browser's own checkbox margin put the boxes 4px right of the headings. */
+.multi-roles-menu input[type="checkbox"] { margin: 0; flex: none; }
+/* Main roles on the left, the Loom team modes on the right. Both share the rows (heading, hint, roles),
+   so the checkboxes stay on one line when only one hint wraps. */
+.multi-roles-top { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: repeat(3, auto); gap: 0 8px; align-items: stretch; }
+.multi-roles-main, .multi-loom { display: grid; grid-row: span 3; grid-template-rows: subgrid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 2px; }
+/* Loom hidden (LOOM_VISIBLE in app.js): the main roles take the whole row. */
+.multi-roles-top.no-loom { grid-template-columns: minmax(0, 1fr); }
+/* …and its roles sit side by side from the left edge, as wide as their labels. */
+.multi-roles-top.no-loom .multi-roles-main { display: flex; flex-wrap: wrap; align-items: center; column-gap: 16px; }
+.multi-roles-top.no-loom .multi-roles-main > :is(.multi-roles-heading, .multi-main-hint) { flex-basis: 100%; }
+/* One line divides the Loom modes from the main roles. */
+.multi-loom { position: relative; padding-left: 8px; border-left: 1px solid var(--border-soft); }
+/* Its popover hangs from the column's right edge: from the mark it would run out of the window. */
+.multi-loom .multi-main-info { position: static; }
+.multi-loom .multi-main-pop { top: 26px; left: auto; right: 0; }
+@media (max-width: 640px) {
+  .multi-roles-top { grid-template-columns: 1fr; grid-template-rows: none; row-gap: 8px; }
+  .multi-roles-main, .multi-loom { grid-row: auto; grid-template-rows: none; }
+  .multi-loom { padding: 6px 0 0; border-left: none; border-top: 1px solid var(--border-soft); }
+}
 
 /* + → Skill… */
 dialog.skill-picker { width: min(520px, 92vw); padding: 18px 18px 12px; }
@@ -1673,6 +1705,12 @@ dialog.search-dialog:not([open]) { display: none; }
 .task-status { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; padding: 1px 7px; border-radius: 999px; background: var(--border-soft); color: var(--muted); flex-shrink: 0; }
 .task-status.ok { color: var(--ok); }
 .task-status.bad { color: var(--bad); }
+.task-status.run { color: var(--accent); }
+/* Background tasks running now, above the composer */
+.background-tasks { max-width: 780px; margin: 0 auto 8px; padding: 0 14px; display: flex; flex-direction: column; gap: 4px; max-height: 120px; overflow-y: auto; font-size: 13px; color: var(--muted); }
+.background-tasks[hidden] { display: none; }
+.background-task { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 0; }
+.background-task .task-stop { margin-left: auto; flex-shrink: 0; padding: 1px 10px; font-size: 12px; }
 .task-kind { color: var(--text); flex-shrink: 0; }
 .task-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .task-notice-body { margin: 4px 0 4px 18px; display: flex; flex-direction: column; gap: 4px; }
@@ -1697,7 +1735,7 @@ dialog.search-dialog:not([open]) { display: none; }
 .list li.team-task { padding-left: 22px; }
 
 /* Settings: switching tabs and Appearance pages */
-.tab, .appearance-nav-item { transition: background-color 160ms ease-out, color 160ms ease-out; }
+.tab, .appearance-nav-item { transition: background-color 160ms ease-out, color 160ms ease-out, box-shadow 160ms ease-out; }
 .page-enter { animation: page-enter 180ms cubic-bezier(0.2, 0, 0, 1); }
 @keyframes page-enter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {

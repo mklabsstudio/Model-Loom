@@ -104,6 +104,14 @@ async function guardBash(input) {
 // tell a second slip from a loop: a model that slipped once would stop at its next slip. Count instead how
 // many times in a row it was sent back without a real tool call in between, and let it stop after that.
 const TEXT_CALLS_IN_A_ROW = 3;
+
+// A real slip has the call's shape outside code: <tool_call> before <function=…> or a JSON object, or a bare
+// <function=name>. A message that only names the tag (`<tool_call>` in backticks, a code block) is not one: a
+// Claude answer about this very guard was sent back by it.
+export function writesToolCallAsText(text = '') {
+  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, '').replace(/`[^`\n]*`/g, '');
+  return /<tool_call>\s*(?:<function=|\{)|<function=[\w.-]+>/.test(prose);
+}
 const PROMISES_IN_A_ROW = 2;
 
 // A turn that ends by announcing the next step ("переходжу до /dev-story:", "Now I'll run the tests.")
@@ -216,7 +224,7 @@ export function guardStop(availableTools, { tasks = () => [], judge = async () =
   };
   const stop = async (input) => {
     const text = input.last_assistant_message || '';
-    if (!/<tool_call>|<function=/.test(text)) {
+    if (!writesToolCallAsText(text)) {
       inARow = 0;
       // Once in a row: a model that writes the question as text again is let through.
       if (choices < 1 && availableTools().includes('AskUserQuestion') && choiceInText(text)) {
@@ -282,7 +290,7 @@ export function guardStop(availableTools, { tasks = () => [], judge = async () =
 // (their answer changes while the call stays the same) are never counted.
 const SAME_CALLS_ALLOWED = 2;
 const REFUSALS_BEFORE_STOP = 3;
-const POLLING_TOOLS = new Set(['TaskOutput', 'BashOutput', 'TaskGet', 'TaskList', 'Monitor', 'mcp__multi__status', 'mcp__multi__wait', 'mcp__task__checkpoint']);
+const POLLING_TOOLS = new Set(['TaskOutput', 'BashOutput', 'TaskGet', 'TaskList', 'Monitor', 'mcp__multi__status', 'mcp__multi__wait', 'mcp__multi__split_join', 'mcp__task__checkpoint']);
 const stable = (value) => (Array.isArray(value) ? `[${value.map(stable).join(',')}]`
   : value && typeof value === 'object' ? `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stable(value[k])}`).join(',')}}`
   : JSON.stringify(value));
@@ -345,7 +353,7 @@ const UNCHANGED = 'Продовжити без змін';
 
 export class AgentSession {
   // emit(event) receives every SDK message plus {type: 'permission_request' | 'ended' | 'error'}.
-  constructor({ id, cwd, env, model, permissionMode, thinking, fixedThinking, maxThinking, tools, disallowedTools, resume, plugins, skills, skillCatalog, sdkSettings, toolAccess, mcpServers, rules, toolPolicy, repeatHint, emit, queryFactory }) {
+  constructor({ id, cwd, env, model, permissionMode, thinking, fixedThinking, maxThinking, tools, disallowedTools, resume, plugins, skills, skillCatalog, sdkSettings, toolAccess, mcpServers, rules, toolPolicy, repeatHint, turnReminder, emit, queryFactory }) {
     this.id = id;
     this.cwd = cwd;
     this.emit = emit;
@@ -424,6 +432,11 @@ export class AgentSession {
         ...(tools ? { tools } : {}),
         ...(disallowedTools ? { disallowedTools } : {}),
         hooks: {
+          // Reaches the model with the user's message without becoming part of its text in the chat.
+          ...(turnReminder ? { UserPromptSubmit: [{ hooks: [async () => {
+            const additionalContext = turnReminder();
+            return additionalContext ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext } } : {};
+          }] }] } : {}),
           PreToolUse: [
             { matcher: 'Bash', hooks: [guardBash] },
             { hooks: [toolRan], timeout: 86_400 },
@@ -438,7 +451,11 @@ export class AgentSession {
               hookEventName: 'PostToolUse', additionalContext: warning } } : compact;
           }] }],
           // The judge's request can take a while on a local server.
-          Stop: [{ hooks: [(...args) => this.toolAccess?.refreshPending || this.growthGuard.stopped ? {} : textCalls.stop(...args)], timeout: 120 }],
+          Stop: [{ hooks: [(...args) => this.toolAccess?.refreshPending || this.growthGuard.stopped ? {}
+            : Promise.resolve(textCalls.stop(...args)).then((held) => {
+              const reason = held?.decision ? '' : this.team?.weaveStop?.();
+              return reason ? { decision: 'block', reason } : held;
+            })], timeout: 120 }],
         },
         // Claude Code records a chat's first system prompt and resends it on resume, ignoring a new append. A resumed
         // chat may have changed AI (a Multi AI team's lead instructions) or rules, so it renders the prompt fresh.
@@ -514,6 +531,11 @@ export class AgentSession {
     await this.query.interrupt();
   }
 
+  async stopTask(taskId) {
+    if (!this.query?.stopTask) throw new Error('This AI cannot stop a background task.');
+    await this.query.stopTask(taskId);
+  }
+
   async setPermissionMode(mode) {
     await this.query.setPermissionMode(mode);
     this.permissionMode = mode;
@@ -558,7 +580,7 @@ export class AgentSession {
     this.reasoningPause = false;
     this.sendEpoch++;
     if (this.toolAccess) this.toolAccess.refreshPending = false;
-    this.team?.abort();
+    (this.team?.close ? this.team.close() : this.team?.abort());
     this.images?.abort();
     this.media?.abort();
     this.toolAccess?.close?.();
@@ -669,19 +691,21 @@ export class AgentSession {
   }
 
   // `agent`: the Multi AI member asking (multi.js); the card names it.
-  askPermission(toolName, input, { signal, toolUseID }, agent) {
+  // `decisionReason`: why Claude Code asks. Its safety checks ask even under Allow everything, so the card says so.
+  askPermission(toolName, input, { signal, toolUseID, decisionReason, decisionReasonType }, agent) {
     // The panel browser is the user's own view; its tools need no approval. Neither does handing a task to a
     // Multi AI member, or a coder's question to the Code planner AI: the member's own actions are asked here one by one.
     // Desktop tools enforce their own per-chat native app approval and snapshot checks, even in full access mode.
     // Do not ask again for every click after that grant. OS permission requests still use the normal approval card.
     if (/^mcp__computer__computer_(status|apps|open|observe|click|press|type|key|scroll|release)$/.test(toolName)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
-    if (toolName.startsWith('mcp__browser__') || /^mcp__multi__(delegate|status|cancel|update_task)$/.test(toolName) || toolName === 'mcp__task__checkpoint' || toolName === 'mcp__planner__ask_code_planner' || toolName === 'mcp__tools__enable_tools') return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    if (toolName.startsWith('mcp__browser__') || /^mcp__multi__(delegate|status|cancel|update_task|split|split_join|weave_compare)$/.test(toolName) || toolName === 'mcp__task__checkpoint' || toolName === 'mcp__planner__ask_code_planner' || toolName === 'mcp__tools__enable_tools') return Promise.resolve({ behavior: 'allow', updatedInput: input });
     const requestId = toolUseID || crypto.randomUUID();
     return new Promise((resolve) => {
       resolve.input = input;
       this.pendingPermissions.set(requestId, resolve);
       signal?.addEventListener('abort', () => this.answerPermission(requestId, false, 'Cancelled.'), { once: true });
-      this.emit({ type: 'permission_request', requestId, toolName, input, agent });
+      this.emit({ type: 'permission_request', requestId, toolName, input, agent,
+        reason: decisionReason, safetyCheck: decisionReasonType === 'safetyCheck' });
     });
   }
 

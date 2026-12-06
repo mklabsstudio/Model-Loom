@@ -42,6 +42,7 @@ const DEFAULTS = {
   keepAwake: true,                     // the computer does not go to sleep while a chat is working (lid closed still sleeps)
   keepAwakeOnBattery: false,           // ...also on battery power
   autoArchiveDays: 0,                  // a chat with no activity for this many days goes to Archived (0: never)
+  economy: false,                      // answers carry only the key facts, in every chat and team (economy.js)
   summaryNextSteps: true,              // a finished task ends with a short summary and suggested next steps (new chats)
   notifications: { enabled: true, action: true, done: true, limit: true, reset: true, error: true, when: 'away', sound: true },   // Settings → Notifications
   iosSimulator: false,                 // macOS: chats may build, run and check iOS apps in the iOS Simulator (new chats)
@@ -123,6 +124,7 @@ export function loadSettings() {
   const legacy = { baseUrl: stored.baseUrl || '', apiKey: decrypt(stored.apiKeyEncrypted), model: stored.model || '' };
   const migrate = !settings.providers.length && (legacy.baseUrl || legacy.apiKey || legacy.model);
   if (migrate) settings.providers = [{ id: crypto.randomUUID(), name: defaultName(legacy), ...legacy }];
+  settings.multis = renamedRoles(settings.multis);
   if (!knownProvider(settings, settings.activeProvider)) settings.activeProvider = firstChatProvider(settings);
   // Written once in the new form, so the AI's id stays the same from start to start.
   if (migrate) {
@@ -133,6 +135,12 @@ export function loadSettings() {
     }
   }
   return withProvider(settings);
+}
+
+// Roles saved under an earlier id: the Solution panel became Weave.
+const RENAMED_ROLES = { panel: 'weave' };
+export function renamedRoles(multis) {
+  return (multis || []).map((multi) => ({ ...multi, members: multi.members.map((m) => ({ ...m, roles: (m.roles || []).map((id) => RENAMED_ROLES[id] || id) })) }));
 }
 
 export function saveSettings(next) {
@@ -319,6 +327,14 @@ export function upsertMulti(settings, { id, name, members }) {
   if (entry.members.filter((m) => m.roles.includes('code-planning')).length > 1) throw new Error('Only one AI can be the Code planner.');
   if (entry.members.filter((m) => m.roles.includes('model3d-planning')).length > 1) throw new Error('Only one AI can be the 3D model planner.');
   if (entry.members.filter((m) => m.roles.includes('visual-checks')).length > 1) throw new Error('Only one AI can be the Visual checker.');
+  // Weave and Split are the team's modes (Loom), one of them at a time: every AI holds it, and the Leader leads the chat.
+  const modes = [['weave', 'Weave'], ['split', 'Split']].filter(([mode]) => entry.members.some((m) => m.roles.includes(mode)));
+  if (modes.length > 1) throw new Error('Weave and Split are two modes of the team: choose one of them.');
+  for (const [mode, label] of modes) {
+    const missing = entry.members.find((m) => !m.roles.includes(mode));
+    if (missing) throw new Error(`${label} is the whole team's mode: give ${label} to ${settings.providers.find((p) => p.id === missing.provider).name} too.`);
+    if (!entry.members.some((m) => m.roles.includes('leader'))) throw new Error(`${label} needs a Leader: give Leader to one of the AIs.`);
+  }
   const multis = settings.multis || [];
   const exists = multis.some((m) => m.id === entry.id);
   return { settings: { ...settings, multis: exists ? multis.map((m) => (m.id === entry.id ? entry : m)) : [...multis, entry] }, id: entry.id };

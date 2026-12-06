@@ -26,7 +26,7 @@
       id, cwd, branch, mode, title: title || 'New session', view: el('div', 'session-view'),
       status: 'starting', model: '', blocks: new Map(), tools: new Map(), streamedMessages: new Set(), context: null, contextMembers: [],
       connectors: [], outputs: new Map(), sdkId: null, lastActivity: Date.now(),
-      tasks: new Map(), taskCalls: new Map(), tasksOpen: null, questions: new Map(), skillCalls: new Map(),
+      tasks: new Map(), taskCalls: new Map(), tasksOpen: null, background: [], stoppingTasks: new Set(), foreground: new Set(), questions: new Map(), skillCalls: new Map(),
     };
     state.sessions.set(id, session);
     return session;
@@ -51,6 +51,7 @@
     session.thinking = state.draft.thinking;
     session.provider = created.provider;
     session.sdkId = created.sdkSessionId || resume || null;
+    session.conversationId = created.conversationId;
     session.store = created.store ?? undefined;   // a chat carried to the other engine changes its store
     // An opened saved chat keeps the time of its last message; only new activity moves it up.
     if (time) session.lastActivity = time;
@@ -116,6 +117,7 @@
     renderOpenList();
     renderContext();
     renderTasks();
+    renderBackground();
     showDraft();
     $('input').focus();
     if (session) scrollToEnd(true);
@@ -309,12 +311,12 @@
     const parents = new Map(state.history.map((info) => [info.sessionId, info.forkedFrom]));
     const leads = new Map(state.history.map((info) => [info.sessionId, info.teamOf]));
     const open = [...state.sessions.values()].map((session) => ({
-      key: session.sdkId || session.id, sdkId: session.sdkId, title: session.title, time: session.lastActivity, cwd: session.cwd, session, store: session.store,
+      key: session.conversationId || session.sdkId || session.id, sdkId: session.sdkId, title: session.title, time: session.lastActivity, cwd: session.cwd, session, store: session.store,
       archived: !!session.archived, forkedFrom: parents.get(session.sdkId) || session.forkedFrom, teamOf: leads.get(session.sdkId),
     }));
-    const openIds = new Set(open.map((entry) => entry.sdkId).filter(Boolean));
-    const saved = state.history.filter((info) => !openIds.has(info.sessionId)).map((info) => ({
-      key: info.sessionId, sdkId: info.sessionId, cwd: info.cwd, time: info.lastModified, archived: info.tag === 'archived', store: info.store,
+    const openIds = new Set(open.map((entry) => entry.key));
+    const saved = state.history.filter((info) => !openIds.has(info.conversationId || info.sessionId)).map((info) => ({
+      key: info.conversationId || info.sessionId, sdkId: info.sessionId, cwd: info.cwd, time: info.lastModified, archived: info.tag === 'archived', store: info.store,
       forkedFrom: info.forkedFrom, teamOf: info.teamOf,
       // A Claude Code chat (the Claude app, the terminal) not yet continued here goes to its own section.
       claudeCode: info.origin === 'claude-code' && !info.usedHere,
@@ -1804,6 +1806,8 @@
     const { settings } = await window.desk.getSettings();
     state.settings.folderAdded = settings.folderAdded;
     state.settings.recentFolders = settings.recentFolders;
+    state.pinned = new Set(settings.pinned || []);
+    state.unread = new Set(settings.unread || []);
     try {
       state.history = await window.desk.listAllChats();
       adoptTitles();
@@ -3331,6 +3335,43 @@
     if (session.id === state.activeId) renderTasks();
   }
 
+  // The background tasks running now, each on a line above the composer until it ends (its end is a line in the chat).
+  function setBackground(session, tasks) {
+    session.background = tasks;
+    for (const id of session.stoppingTasks) if (!tasks.some((task) => task.task_id === id)) session.stoppingTasks.delete(id);
+    if (session.id === state.activeId) renderBackground();
+  }
+
+  // The row leaves when Claude Code reports the new list; a failed stop gives the button back.
+  async function stopBackground(session, taskId) {
+    session.stoppingTasks.add(taskId);
+    renderBackground();
+    const result = await window.desk.stopTask(session.id, taskId).catch((error) => ({ ok: false, error: error.message }));
+    if (result.ok) return;
+    session.stoppingTasks.delete(taskId);
+    renderBackground();
+    showToast(result.error, { kind: 'warning' });
+  }
+
+  function renderBackground() {
+    const box = $('background-tasks');
+    const session = active();
+    const running = session?.background || [];
+    box.replaceChildren(...running.map((task) => {
+      const row = el('div', 'background-task', '<span class="spinner small"></span><span class="task-status run">running</span>'
+        + `<span class="task-kind">Background task</span><span class="task-summary">${escapeHtml(task.description || '')}</span>`);
+      row.title = task.description || '';
+      const stopping = session.stoppingTasks.has(task.task_id);
+      const stop = el('button', 'ghost small task-stop', stopping ? 'Stopping' : 'Stop');
+      stop.type = 'button';
+      stop.disabled = stopping;
+      stop.onclick = () => stopBackground(session, task.task_id);
+      row.append(stop);
+      return row;
+    }));
+    box.hidden = !running.length;
+  }
+
   function renderTasks() {
     const box = $('tasks');
     const session = active();
@@ -3389,6 +3430,8 @@
       el('div', 'permission-title', `<span class="permission-icon">!</span> Allow ${event.agent ? `${escapeHtml(event.agent)} to use ` : ''}<b>${escapeHtml(event.toolName)}</b>?`),
       el('pre', 'tool-input', escapeHtml(JSON.stringify(event.input, null, 2).slice(0, 3000))),
     );
+    if (event.safetyCheck) card.append(el('div', 'permission-reason', 'Claude Code safety check: it asks even when everything is allowed.'));
+    if (event.reason) card.append(el('div', 'permission-reason', escapeHtml(event.reason)));
     const actions = el('div', 'permission-actions');
     const decide = (allow) => {
       window.desk.answerPermission(session.id, event.requestId, allow);
@@ -3987,11 +4030,23 @@
             if (shownDraftKey === before) shownDraftKey = after;
           }
           session.sdkId = event.session_id;
+          if (event.conversationId) session.conversationId = event.conversationId;
           if ('store' in event) session.store = event.store ?? undefined;
           announce('desk:activity', session);
           if (session.status === 'starting') setStatus(session, 'running');
           updateHeader();
           refreshContext(session);
+        } else if (event.subtype === 'background_tasks_changed') {
+          // The whole list of live tasks each time; ambient ones (watchers) are not work.
+          setBackground(session, (event.tasks || []).filter((task) => !task.ambient));
+        } else if (event.subtype === 'task_started') {
+          // A long command the AI waits for is reported as a task too: it is not a background one.
+          if (event.is_backgrounded === false) session.foreground.add(event.task_id);
+          else session.foreground.delete(event.task_id);
+        } else if (event.subtype === 'task_updated') {
+          if (event.patch?.is_backgrounded) session.foreground.delete(event.task_id);
+        } else if (event.subtype === 'task_notification' && session.foreground.delete(event.task_id)) {
+          // The end of a foreground command: its tool step already shows it.
         } else if (event.subtype === 'task_notification' && !event.skip_transcript) {
           // A background task ended: its line shows now, as in the chat file (a <task-notification> message) after a reopen.
           const note = { id: event.task_id, status: event.status, summary: event.summary, output: event.output_file };
@@ -4144,6 +4199,7 @@
         break;
       case 'error':
         clearPending(session);
+        setBackground(session, []);
         session.view.append(el('div', 'divider failed', escapeHtml(`Error: ${event.message}`)));
         notifyResult(session, true, event.message, event.error);
         if (isContextOverflow(event.message)) offerCompress(session, event.message);
@@ -4151,6 +4207,7 @@
         setStatus(session, 'error');
         break;
       case 'ended':
+        setBackground(session, []);
         setStatus(session, 'ended');
         break;
       default:
@@ -4286,7 +4343,7 @@
       } },
       ...(image ? [{ label: 'Copy image', run: async () => { await window.desk.clipboard.writeImage(media.src); showToast('Image copied'); } }] : []),
       ...(where ? [{ label: SHOW_IN_FILES, run: () => window.desk.files.reveal(...where) }] : []),
-      ...(image ? [{ label: 'Save a copy…', run: async () => { const r = await window.desk.saveImage(name, data); if (r?.ok) showToast(`Saved ${r.path}`); } }] : []),
+      ...(image ? [{ label: 'Save a copy…', run: async () => { const r = await window.desk.saveImage(name, data, mediaType); if (r?.ok) showToast(`Saved ${r.path}`); } }] : []),
     ]);
   });
 
@@ -5099,6 +5156,7 @@
     form.elements.keepAwake.checked = state.settings.keepAwake !== false;
     form.elements.keepAwakeOnBattery.checked = !!state.settings.keepAwakeOnBattery;
     form.elements.keepAwakeOnBattery.disabled = !form.elements.keepAwake.checked;
+    form.elements.economy.checked = !!state.settings.economy;
     form.elements.summaryNextSteps.checked = state.settings.summaryNextSteps !== false;
     form.elements.iosSimulator.checked = !!state.settings.iosSimulator;
     form.elements.iosSimulator.closest('label').hidden = window.desk.platform !== 'darwin';
@@ -6014,6 +6072,25 @@
   let multiRoles = null;   // { roles: [{ id, label, owns }], customTemplate }
   let multiRules = [];     // Settings → Rules, read each time the tab opens
   const roleLabel = (id) => multiRoles?.roles.find((r) => r.id === id)?.label || id;
+  // The Code planner role in advisor mode shows as its own main role, Advisor.
+  const memberRoleLabel = (id, planMode) => (id === 'code-planning' && planMode === 'advisor' ? 'Advisor' : roleLabel(id));
+  // The main roles of a Multi AI team: [id, label, what it does on hover].
+  const MAIN_ROLES = [
+    ['planning', 'Planner', 'Planner leads the chat and coordinates: splits the request into steps, gives each step to the AI with that role, checks the results and puts them together. Steps of the roles it holds itself (code, tests, …) it does itself. One AI per team, instead of Leader.'],
+    ['leader', 'Leader', 'Leader leads the chat and works on its own, like a single AI: code, files, commands, tests. It makes no plan up front and asks the other AIs to do the work of the roles chosen for them (images, video, speech, music, …) when the work needs it. One AI per team, instead of Planner.'],
+    ['advisor', 'Advisor', 'Advisor does not lead the chat. It works like Claude\'s advisor tool: any AI of the team calls it before substantive work, when stuck, when changing approach and before it reports, and Model Loom forwards that AI\'s whole transcript with each call. It answers from the transcript without tools and never edits files; only the lead\'s questions, which come without a transcript, let it read files. One AI per team, works with Planner or Leader.'],
+  ];
+  // Loom: the team modes, right of the main roles. Every AI of the team holds the mode, one of them the Leader.
+  const WEAVE_TEXT = ['On every message, all the AIs start at once and each makes its own full version: the Leader in the project, the others in their own copies of it, with code and checks. Then the Leader gets the differences and the other versions, and joins the better solutions of all.',
+    'Unlike the main roles, where one AI decides, here all the AIs work on the task together: costlier per message, because each builds the whole task, and the Leader may wait for a slower AI at the end. For research, analysis, hard decisions and code that must be right.',
+    'Two or more AIs: one is the Leader, and every AI of the team gets Weave.'];
+
+  const SPLIT_TEXT = ['For large tasks, the Leader divides the work by files and writes down how the parts meet; then all the AIs build at the same time, each only in its own files, and the Leader joins the parts and checks the whole.',
+    'Faster when the parts are independent; small tasks the Leader does alone.'];
+  // The Loom modes: [role id, label, what it does]. A team has one of them at most.
+  const LOOM_MODES = [['weave', 'Weave', WEAVE_TEXT], ['split', 'Split', SPLIT_TEXT]];
+  // Loom (Weave, Split) is not ready: hidden from the role menu, code kept. Set true to show it again.
+  const LOOM_VISIBLE = false;
 
   // One card per Multi AI: its name, then every AI with a checkbox (in the team) and its roles: a menu of
   // checkboxes with Custom at the end, which opens a field for the AI's own rules.
@@ -6084,17 +6161,63 @@
       const custom = customBox.querySelector('textarea');
       custom.placeholder = multiRoles.customTemplate;
       custom.value = saved?.custom || '';
-      const checks = multiRoles.roles.map((role) => {
-        const label = el('label');
-        label.title = role.owns;
+      // Main roles first, in their own section: Planner or Leader leads the chat (one AI per team), Advisor is the
+      // Code planner in advisor mode (one AI per team, may sit with either). Hovering a role or the ⓘ explains them.
+      const savedAdvisor = saved?.planMode === 'advisor' && !!saved?.roles.includes('code-planning');
+      const roleBox = (id, label, title, checked) => {
+        const wrap = el('label', 'multi-main-role');
+        wrap.title = title;
         const box = el('input');
         box.type = 'checkbox';
-        box.value = role.id;
-        box.checked = !!saved?.roles.includes(role.id);
-        label.append(box, document.createTextNode(role.label));
-        menu.append(label);
-        return box;
+        box.value = id;
+        box.checked = checked;
+        wrap.append(box, document.createTextNode(label));
+        return { wrap, box };
+      };
+      const mainHeading = el('span', 'multi-roles-heading', 'Main role');
+      // A popover of its own on hover or focus: the native title tooltip came late or not at all.
+      const infoMark = (name, items) => {
+        const info = el('span', 'multi-main-info', '?');
+        info.tabIndex = 0;
+        info.setAttribute('aria-label', name);
+        const pop = el('span', 'multi-main-pop');
+        for (const [, label, text] of items) {
+          const item = el('span', 'multi-main-pop-item');
+          item.append(el('b', '', label), ...[text].flat().map((line) => el('span', '', line)));
+          pop.append(item);
+        }
+        info.append(pop);
+        return info;
+      };
+      mainHeading.append(' ', infoMark('What the main roles do', MAIN_ROLES));
+      const top = el('div', 'multi-roles-top');
+      const mainBox = el('div', 'multi-roles-main');
+      mainBox.append(mainHeading, el('p', 'multi-main-hint', 'Planner or Leader: only one AI per team. Advisor: only one AI per team, works with either.'));
+      const main = MAIN_ROLES.map(([id, label, title]) => {
+        const item = roleBox(id, label, title, id === 'advisor' ? savedAdvisor : !!saved?.roles.includes(id));
+        mainBox.append(item.wrap);
+        return item.box;
       });
+      const loomBox = el('div', 'multi-loom');
+      const loomHeading = el('span', 'multi-roles-heading', 'Loom');
+      loomHeading.append(' ', infoMark('What the Loom modes do', LOOM_MODES));
+      loomBox.append(loomHeading, el('p', 'multi-main-hint', 'Weave or Split: only one mode per team, for every AI in it.'));
+      const modes = {};   // mode id → its checkbox
+      for (const [id, label, text] of LOOM_MODES) {
+        const item = roleBox(id, label, text.join(' '), !!saved?.roles.includes(id));
+        loomBox.append(item.wrap);
+        modes[id] = item.box;
+      }
+      if (LOOM_VISIBLE) top.append(mainBox, loomBox);
+      else { top.classList.add('no-loom'); top.append(mainBox); }
+      menu.append(top);
+      const advisorBox = main.find((box) => box.value === 'advisor');
+      menu.append(el('hr'), el('span', 'multi-roles-heading', 'Other roles'));
+      const checks = [...main.filter((box) => box !== advisorBox), ...Object.values(modes), ...multiRoles.roles.filter((role) => !modes[role.id] && !MAIN_ROLES.some(([id]) => id === role.id)).map((role) => {
+        const item = roleBox(role.id, role.label, role.owns, role.id === 'code-planning' ? !!saved?.roles.includes(role.id) && !savedAdvisor : !!saved?.roles.includes(role.id));
+        menu.append(item.wrap);
+        return item.box;
+      })];
       menu.append(el('hr'));
       const customLabel = el('label');
       const customCheck = el('input');
@@ -6126,18 +6249,6 @@
       }
       thinking.value = saved?.thinking || '';
       menu.append(el('hr'), el('span', 'multi-roles-heading', 'Override thinking'), thinking);
-      // Code planner works one of two ways: a plan before each code task, or an advisor the coder asks when needed.
-      const planMode = el('select', 'multi-thinking');
-      for (const [mode, text] of [['', 'Code planner: Plan each task'], ['advisor', 'Code planner: Advisor (asked when needed)']]) {
-        const option = el('option', '', text);
-        option.value = mode;
-        planMode.append(option);
-      }
-      planMode.value = saved?.planMode || '';
-      planMode.title = 'Advisor: no plan before a task; the coder asks this AI when it needs a decision, and each answer is short; it may read files to check what the task requires.';
-      const planModeBox = el('div');
-      planModeBox.append(el('span', 'multi-roles-heading', 'Code planner mode'), planMode);
-      menu.append(planModeBox);
       // Apply folds the menu once a role is chosen, so it no longer covers the other AIs.
       const apply = el('button', 'primary small', 'Apply');
       apply.type = 'button';
@@ -6148,18 +6259,18 @@
       menu.append(el('div', 'multi-roles-actions'));
       menu.lastChild.append(apply);
 
+      // Advisor is saved as the Code planner role in advisor mode.
       const value = () => ({
         provider: provider.id,
-        roles: checks.filter((box) => box.checked).map((box) => box.value),
+        roles: [...checks.filter((box) => box.checked).map((box) => box.value), ...(advisorBox.checked ? ['code-planning'] : [])],
         custom: customCheck.checked ? custom.value.trim() : '',
         rules: ruleChecks.filter((r) => r.box.checked).map((r) => r.box.value),
         thinking: thinking.value,
-        ...(planMode.value && checks.some((box) => box.checked && box.value === 'code-planning') ? { planMode: planMode.value } : {}),
+        ...(advisorBox.checked ? { planMode: 'advisor' } : {}),
       });
       const update = () => {
-        const { roles, rules } = value();
-        planModeBox.hidden = !roles.includes('code-planning');
-        const names = [...roles.map((id) => (id === 'code-planning' && planMode.value === 'advisor' ? 'Code advisor' : roleLabel(id))), ...(customCheck.checked ? ['Custom'] : []), ...(rules.length ? [`${rules.length} ${rules.length === 1 ? 'rule' : 'rules'}`] : []), ...(thinking.value ? [thinking.selectedOptions[0].textContent] : [])];
+        const { roles, rules, planMode } = value();
+        const names = [...roles.map((id) => memberRoleLabel(id, planMode)), ...(customCheck.checked ? ['Custom'] : []), ...(rules.length ? [`${rules.length} ${rules.length === 1 ? 'rule' : 'rules'}`] : []), ...(thinking.value ? [thinking.selectedOptions[0].textContent] : [])];
         button.textContent = names.length ? names.join(', ') : 'Choose roles';
         button.disabled = !on.checked;
         row.classList.toggle('off', !on.checked);
@@ -6170,34 +6281,39 @@
         updateLead();
       };
       on.checked = !!saved;
-      on.onchange = update;
+      // An AI that joins a Weave or Split team gets its mode, and only that one.
+      on.onchange = () => {
+        const mate = on.checked && rows.find((r) => r.provider !== provider && r.on.checked && Object.values(r.modes).some((box) => box.checked));
+        if (mate) for (const id of Object.keys(modes)) modes[id].checked = mate.modes[id].checked;
+        update();
+      };
       button.onclick = () => {
         for (const other of card.querySelectorAll('.multi-roles-menu')) if (other !== menu) other.hidden = true;
         menu.hidden = !menu.hidden;
         // The whole menu comes into view, above the Save bar (its scroll-margin), so no role is cut off.
         if (!menu.hidden) requestAnimationFrame(() => menu.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
       };
-      for (const box of [...checks, ...ruleChecks.map((r) => r.box)]) box.onchange = update;
+      for (const box of [...checks, advisorBox, ...ruleChecks.map((r) => r.box)]) box.onchange = update;
       thinking.onchange = update;
-      planMode.onchange = update;
       // One lead, one code planner, one AI that looks at screenshots: such a role ticked here leaves the AI that had it, with a notice.
       const single = {};
       // Leader and Planner both lead the chat: ticking one clears both on the other AIs and the other one here.
-      const LEADS = ['leader', 'planning'];
-      for (const id of ['leader', 'planning', 'code-planning', 'model3d-planning', 'visual-checks']) {
-        const box = checks.find((check) => check.value === id);
+      // Advisor and Code planner are the same role in two modes: the same rule.
+      const GROUPS = [['leader', 'planning'], ['code-planning', 'advisor']];
+      for (const id of ['leader', 'planning', 'code-planning', 'advisor', 'model3d-planning', 'visual-checks']) {
+        const box = [...checks, advisorBox].find((check) => check.value === id);
         if (!box) continue;
         single[id] = box;
         box.onchange = () => {
           if (box.checked) {
-            const group = LEADS.includes(id) ? LEADS : [id];
+            const group = GROUPS.find((g) => g.includes(id)) || [id];
             for (const other of rows) {
               if (other.provider === provider) continue;
               for (const each of group) {
                 if (!other.single[each]?.checked) continue;
                 other.single[each].checked = false;
                 other.update();
-                showToast(`${roleLabel(each)} moved from ${other.provider.name} to ${provider.name}`, { kind: 'note' });
+                showToast(`${memberRoleLabel(each === 'advisor' ? 'code-planning' : each, each === 'advisor' ? 'advisor' : '')} moved from ${other.provider.name} to ${provider.name}`, { kind: 'note' });
               }
             }
             for (const each of group) if (each !== id && single[each]) single[each].checked = false;
@@ -6205,6 +6321,23 @@
           update();
         };
       }
+      // Weave and Split are the whole team's modes: ticking or clearing one here does the same on every AI of the team,
+      // ticking one clears the other, and a team without a Leader gets this AI as its Leader.
+      for (const [id, label] of LOOM_MODES) modes[id].onchange = () => {
+        const { checked } = modes[id];
+        if (checked) for (const other of Object.keys(modes)) if (other !== id) modes[other].checked = false;
+        const others = rows.filter((r) => r.provider !== provider && r.on.checked && r.modes[id].checked !== checked);
+        for (const other of others) {
+          for (const each of Object.keys(modes)) other.modes[each].checked = modes[each].checked;
+          other.update();
+        }
+        if (others.length) showToast(`${label} is ${checked ? 'on' : 'off'} for every AI of the team`, { kind: 'note' });
+        if (checked && !rows.some((r) => r.on.checked && r.single.leader?.checked)) {
+          single.leader.checked = true;
+          single.leader.onchange();
+        }
+        update();
+      };
       customCheck.onchange = () => {
         update();
         if (customCheck.checked) {
@@ -6212,7 +6345,7 @@
           custom.focus();
         }
       };
-      const item = { row, provider, on, value, update, single, lead: row.querySelector('.multi-lead') };
+      const item = { row, provider, on, value, update, single, modes, lead: row.querySelector('.multi-lead') };
       rows.push(item);
       return item;
     };
@@ -6226,7 +6359,9 @@
       const team = rows.filter((r) => r.on.checked);
       const leads = (r) => r.value().roles.some((id) => id === 'leader' || id === 'planning');
       const lead = team.find((r) => r.value().roles.includes('leader')) || team.find(leads) || team[0];
-      for (const r of rows) r.lead.hidden = r !== lead;
+      // "leads" shows only once the lead has one of the main roles (Planner, Leader or Advisor), not on a plain first AI.
+      const main = (r) => r.value().roles.some((id) => id === 'leader' || id === 'planning') || r.value().planMode === 'advisor';
+      for (const r of rows) r.lead.hidden = r !== lead || !main(r);
       const media = (r) => r.value().roles.some((id) => MEDIA_ROLES.includes(id));
       const planner = team.find(leads);
       card.querySelector('[data-role="media-warning"]').hidden = !team.some(media) || (!!planner && !media(planner));
@@ -6246,7 +6381,7 @@
 
     card.querySelector('.ai-summary-name').textContent = multi.name || '';
     card.querySelector('.ai-summary-detail').textContent = (multi.members || [])
-      .map((m) => `${providerName(m.provider)}: ${[...m.roles.map((id) => (id === 'code-planning' && m.planMode === 'advisor' ? 'Code advisor' : roleLabel(id))), ...(m.custom ? ['Custom'] : []), ...(m.rules?.length ? [`${m.rules.length} ${m.rules.length === 1 ? 'rule' : 'rules'}`] : [])].join(', ')}`).join(' · ');
+      .map((m) => `${providerName(m.provider)}: ${[...m.roles.map((id) => memberRoleLabel(id, m.planMode)), ...(m.custom ? ['Custom'] : []), ...(m.rules?.length ? [`${m.rules.length} ${m.rules.length === 1 ? 'rule' : 'rules'}`] : [])].join(', ')}`).join(' · ');
     const expand = (open) => card.classList.toggle('collapsed', !open);
     expand(editor);
     card.dataset.id = multi.id || '';
@@ -6485,7 +6620,7 @@
     const form = $('settings-form');
     const next = { ...state.settings };
     for (const name of ['permissionMode', 'envText']) next[name] = form.elements[name].value.trim();
-    for (const name of ['isolateConfig', 'claudeDefaults', 'leanTools', 'trimColdHistory', 'viewHistoricalImages', 'keepAwake', 'keepAwakeOnBattery', 'summaryNextSteps', 'iosSimulator']) next[name] = form.elements[name].checked;
+    for (const name of ['isolateConfig', 'claudeDefaults', 'leanTools', 'trimColdHistory', 'viewHistoricalImages', 'keepAwake', 'keepAwakeOnBattery', 'economy', 'summaryNextSteps', 'iosSimulator']) next[name] = form.elements[name].checked;
     next.autoArchiveDays = Number(form.elements.autoArchiveDays.value) || 0;
     next.language = form.elements.language.value;
     next.claudeCodeChats = form.elements.claudeCodeChats.value;

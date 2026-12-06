@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { activeChain, compressFile, readChat, TOO_LONG } from './compress.js';
 import { historyTokens } from './transcript.js';
 import { sizeOf, trimSavedMessage } from './trim-history.js';
@@ -27,6 +29,57 @@ export async function fitChat(file, { targetWindow, compressorWindow = targetWin
     if (historyTokens(activeChain(readChat(file)), { trimmed, window: compressorWindow }) <= targetWindow * 0.65) return { compressed: true, passes: pass, ...result };
   }
   throw new Error('The compressed history still exceeds the safe context budget. The original chat is unchanged.');
+}
+
+// Stage compaction so failed, cancelled, or oversized summaries never enter the live transcript.
+export async function fitChatInPlace(file, { trimCold = false, ...options }) {
+  const original = fs.readFileSync(file);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-compact-'));
+  const staged = path.join(dir, 'chat.jsonl');
+  try {
+    fs.writeFileSync(staged, original, { mode: 0o600 });
+    if (trimCold) {
+      const trim = trimChatFile(staged);
+      if (!trim.changed) return { compressed: false };
+      fs.writeFileSync(staged, original);
+      // When the existing history already fits, use its size to give the verbatim tail a smaller budget.
+      const size = historyTokens(activeChain(readChat(staged)));
+      options.targetWindow = Math.min(options.targetWindow, size);
+      options.force = true;
+    }
+    const result = await fitChat(staged, { ...options, transcript: file, inPlace: true });
+    if (!result.compressed) return result;
+    const suffix = fs.readFileSync(staged).subarray(original.length);
+    options.signal?.throwIfAborted();
+    if (!fs.readFileSync(file).equals(original)) throw new Error('The chat changed during compression. Send the message again.');
+    fs.appendFileSync(file, suffix);
+    return result;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The SDK returns only the resumed chain. Follow the original parent links for the display history.
+export function restoreCompactedHistory(entries, messages) {
+  if (!entries.some(entry => entry.compactMetadata?.modelLoomInPlace)) return messages;
+  const boundary = activeChain(entries)[0];
+  if (boundary?.subtype !== 'compact_boundary') return messages;
+  const byId = new Map(entries.map(entry => [entry.uuid, entry]));
+  const visible = new Set(messages.map(message => message.uuid));
+  const seen = new Set();
+  const archive = [];
+  let id = boundary.logicalParentUuid;
+  while (id && !seen.has(id)) {
+    seen.add(id);
+    const entry = byId.get(id);
+    if (!entry) break;
+    if (!visible.has(id) && !entry.isCompactSummary && !entry.isMeta && !entry.isSidechain
+        && (entry.type === 'user' || entry.type === 'assistant') && entry.message) {
+      archive.push({ type: entry.type, uuid: id, session_id: entry.sessionId, message: entry.message });
+    }
+    id = entry.parentUuid || entry.logicalParentUuid;
+  }
+  return [...archive.reverse(), ...messages];
 }
 
 // Settings → General → Trim old steps when the cache is cold. A chat that resumes when the model's prompt cache is

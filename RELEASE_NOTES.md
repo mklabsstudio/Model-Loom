@@ -1,3 +1,29 @@
+# Model Loom 0.3.2
+Released 2026-12-06.
+
+Background tasks you can stop, an Economy mode for short answers, two new Multi AI team modes (Weave and Split), and an Advisor that works like Claude's advisor tool.
+
+## Chats
+
+- **Background tasks above the composer:** tasks a chat started in the background now show above the message box while they run, each with a **Stop** button.
+- **Added Settings → General → Economy mode:** answers carry only the key facts — the result, what changed, what is not done or not checked. Works with every AI and every Multi AI team, from the next message, also in open chats.
+- **Chat continuity:** a chat moved to a GPT model carries its history over; with Trim old steps on, the older steps are shortened in a copy first and the original chat is never changed.
+- **Trim old steps** now also shortens old tool commands and outputs that a GPT chat keeps as text; the hint explains the option more plainly.
+- **Saving a chat image keeps its format:** Save adds the right extension (png, jpg, svg, ico, …) when the name lacks it, also after the save dialog, and the dialog filters by that format.
+
+## Multi AI
+
+- **New team mode Weave:** each AI builds its own full version in a separate copy of the project, and the Leader joins the best of them. It replaces the former Solution panel role; saved teams are renamed automatically.
+- **New team mode Split:** each AI builds its own part of the task.
+- A team uses one mode at a time; Weave and Split both need a Leader, and every AI in the team gets the mode.
+- **Advisor follows Claude's advisor tool:** its answers are sized and passed on the same way, the coder consults the advisor once more before its final report, and tool calls an AI writes as text are sent back to be run.
+
+## Other
+
+- Translations of the new texts in all app languages; Multi_Readme.md describes the new team modes.
+- Updated third-party licenses.
+- The `tests/` folder is no longer part of the published repository.
+
 # Model Loom 0.3.1
 Released 2026-11-29.
 

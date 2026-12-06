@@ -131,7 +131,7 @@ export class CodexQuery {
         if (this.closed) continue;
         if (active && this.turn?.id && !this.toolController.signal.aborted) {
           try {
-            await this.client.request('turn/steer', { threadId: this.threadId, expectedTurnId: this.turn.id, input: codexInput(message.message.content) });
+            await this.client.request('turn/steer', { threadId: this.threadId, expectedTurnId: this.turn.id, input: await this.turnInput(message.message.content) });
             this.history?.append(this.publicId, this.options.cwd, { type: 'user', uuid: crypto.randomUUID(), nativeTurnId: this.turn?.id, message: message.message }, this.options.env?.MODEL_LOOM_MEMBER === '1');
             continue;
           } catch { /* The turn may have just ended; start a fresh one below. */ }
@@ -200,6 +200,17 @@ export class CodexQuery {
     this.loaded = true;
     this.push({ type: 'system', subtype: 'init', model: this.options.model, tools: schemas.map(s => s.name), mcp_servers: [...this.bridge.clients.keys()].map(name => ({ name, status: 'connected' })), slash_commands: [] });
   }
+  // What the UserPromptSubmit hooks add goes to the model after the message; the saved history keeps the message alone.
+  async turnInput(content) {
+    const input = codexInput(content);
+    for (const group of this.options.hooks?.UserPromptSubmit || []) {
+      for (const hook of group.hooks) {
+        const text = (await hook({ hook_event_name: 'UserPromptSubmit' }))?.hookSpecificOutput?.additionalContext;
+        if (text) input.push({ type: 'text', text: `<system-reminder>\n${text}\n</system-reminder>` });
+      }
+    }
+    return input;
+  }
   async runTurn(message) {
     const epoch = this.lastEpoch;
     const start = Date.now();                          // the thread starting is part of the answer's time
@@ -216,7 +227,7 @@ export class CodexQuery {
       toolCalls: 0, refusedCalls: 0, maxTurnsHit: false };
     this.turn = turn;
     try {
-      const result = await this.client.request('turn/start', { threadId: this.threadId, input: codexInput(content), model: this.options.model, ...(this.effort ? { effort: this.effort } : {}) });
+      const result = await this.client.request('turn/start', { threadId: this.threadId, input: await this.turnInput(content), model: this.options.model, ...(this.effort ? { effort: this.effort } : {}) });
       turn.id ||= result.turn.id;
       if (this.closed || epoch < this.minEpoch) await this.interrupt();
       await done;

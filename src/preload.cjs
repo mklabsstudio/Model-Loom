@@ -28,7 +28,7 @@ contextBridge.exposeInMainWorld('desk', {
   pickFiles: () => ipcRenderer.invoke('files:pick'),
   // Dropped files: the sandboxed page cannot see their paths, the preload can.
   clipboardFiles: () => ipcRenderer.invoke('clipboard:files'),
-  saveImage: (name, data) => ipcRenderer.invoke('image:save', { name, data }),
+  saveImage: (name, data, mediaType) => ipcRenderer.invoke('image:save', { name, data, mediaType }),
   saveQuestionAttachment: (item) => ipcRenderer.invoke('question:save-attachment', item),
   clipboard: {
     readText: () => ipcRenderer.invoke('clipboard:read-text'),
@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('desk', {
   createSession: (options) => ipcRenderer.invoke('session:create', options),
   send: (id, text, attachments) => ipcRenderer.invoke('session:send', { id, text, attachments }),
   interrupt: (id) => ipcRenderer.invoke('session:interrupt', { id }),
+  stopTask: (id, taskId) => ipcRenderer.invoke('session:stop-task', { id, taskId }),
   setMode: (id, mode) => ipcRenderer.invoke('session:mode', { id, mode }),
   setThinking: (id, level) => ipcRenderer.invoke('session:thinking', { id, level }),
   saveThinking: (level) => ipcRenderer.invoke('settings:thinking', { level }),

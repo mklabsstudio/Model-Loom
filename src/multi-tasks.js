@@ -263,11 +263,12 @@ export class MultiTasks {
     this.update(job, { ...change, ...activity }, text);
   }
 
-  run(provider, roles, worker, { stage, verification, signal, parentId, onJob } = {}) {
+  // overlap: a read-only session (Weave) that may run beside the same provider's other overlap sessions.
+  run(provider, roles, worker, { stage, verification, signal, parentId, onJob, overlap = false } = {}) {
     const at = this.now();
     const job = { id: 'task-' + ++this.nextId, provider, roles: [...roles], phase: 'queued',
       createdAt: at, updatedAt: at, lastActivityAt: at, startedAt: null, finishedAt: null,
-      waitingFor: 'queue', inactivity: false, controller: new AbortController(), worker, stage, verification, parentId,
+      waitingFor: 'queue', inactivity: false, controller: new AbortController(), worker, stage, verification, parentId, overlap,
       clockAt: at, activeMs: 0, progressIdleMs: 0, lastProgressAt: null, lastCheckpoint: null,
       lastUsefulActivityAt: at, lastServerError: null, serverRetrying: false,
       passed: new Set(), failures: new Map(), failedAttempts: 0,
@@ -285,6 +286,7 @@ export class MultiTasks {
   }
 
   conflicts(a, b) {
+    if (a.overlap && b.overlap) return false;
     return a.provider === b.provider || a.roles.some(role => b.roles.includes(role));
   }
 

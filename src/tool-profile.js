@@ -7,12 +7,12 @@ export function roleTools(member, { lead = false, delegatedCode = false, agents 
   const custom = !!member?.custom?.trim();
   const tools = new Set(['Read', 'Glob', 'Grep', 'Skill']);
   if (lead) tools.add('AskUserQuestion');
-  if (custom || roles.some(r => ['leader', 'code', 'design', 'model3d', 'testing', 'testing-noshot'].includes(r))) {
+  if (custom || roles.some(r => ['leader', 'code', 'design', 'model3d', 'testing', 'testing-noshot', 'split'].includes(r))) {
     for (const name of ['Write', 'Edit', 'Bash']) tools.add(name);
   } else if (roles.some(r => ['text', 'docs'].includes(r)) && !delegatedCode) {
     for (const name of ['Write', 'Edit']) tools.add(name);
   }
-  if (custom || roles.includes('research') || roles.includes('leader')) for (const name of ['WebSearch', 'WebFetch']) tools.add(name);
+  if (custom || roles.includes('research') || roles.includes('weave') || roles.includes('leader')) for (const name of ['WebSearch', 'WebFetch']) tools.add(name);
   if (agents && !member) tools.add('Agent');
   return [...tools];
 }

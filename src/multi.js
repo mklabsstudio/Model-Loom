@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { query, createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { claudeExecutable, guardRepeats, MessageQueue, sdkToolEnv, thinkingOf } from './sessions.js';
+import { claudeExecutable, guardRepeats, guardStop, MessageQueue, writesToolCallAsText, sdkToolEnv, thinkingOf } from './sessions.js';
 import { syncContextWindow } from './context.js';
 import { MultiTasks, boundedTelemetry, summarizeToolResult } from './multi-tasks.js';
 import { normalizePlan, hasInlinePlan } from './multi-plan.js';
@@ -20,6 +20,9 @@ import { roleTools } from './tool-profile.js';
 import { TOO_LONG } from './compress.js';
 import { failureHints } from './failure-hints.js';
 import { killProcessTree } from './process-tree.js';
+import { copyGit, copyProject, refusedInCopy, removeCopy, takeFile, takeModules } from './multi-weave-copy.js';
+import { BUILD_TOOLS, PANEL_TOOLS, PANEL_TURNS, READY_WAIT_MS, addTests, anonymized, compareWeave, panelSystem, panelistsOf, startWeave } from './multi-panel.js';
+import { JOIN_WAIT_MS, backup, guardSplit, joinText, ownership, partBrief, splittersOf } from './multi-split.js';
 
 // writes: the role changes project files. Two members with such a role would overwrite each other's work in the
 // shared folder, so the first one in the team gets its tasks and the next one only when the first cannot; and two
@@ -151,6 +154,24 @@ export const ROLES = [
     limits: 'says what it could not confirm',
   },
   {
+    // The Loom team mode: every AI of the team holds it, one of them is the Leader (settings.js); Model Loom runs the
+    // weave through mcp__multi__weave and mcp__multi__weave_compare (multi-panel.js).
+    id: 'weave', label: 'Weave',
+    owns: 'every request of the user, from its first moment: while the lead solves and builds, the other AIs solve the same problem on their own as skeptics (and write independent tests for a code task), then list only where their answer differs from the lead\'s and how to settle each point',
+    input: 'the problem as the user put it, the facts and files it needs and what decides the best answer; never the lead\'s own hypothesis',
+    output: 'the points where the answers differ, each with the check that settles it, and the other answers',
+    limits: 'reads files and the web, changes no files and runs no commands (Model Loom writes the test file it returns); every AI of the team holds the role, one of them the Leader',
+  },
+  {
+    // The other Loom team mode, instead of Weave: the AIs build one task at the same time, each its own files
+    // (multi-split.js). The files are divided per split, so the role itself is no lock between two members (no writes).
+    id: 'split', label: 'Split',
+    owns: 'one part of a task the AIs build at the same time: the lead divides the work by files, each AI builds its own part, and the lead joins the parts and checks the whole',
+    input: 'the part, the files it owns, and the contract between the parts (names, signatures, data shapes)',
+    output: 'the built part, the checks run on it alone with their output, and the changes it needs outside its files',
+    limits: 'changes only the files of its part while a split runs; every AI of the team holds the role, one of them the Leader',
+  },
+  {
     id: 'design', writes: true, label: 'UI/UX designer',
     owns: 'layout, colors, typography, components, responsive behaviour',
     input: 'the page or component, brand or style notes, target devices',
@@ -183,7 +204,7 @@ export const CUSTOM_TEMPLATE = [
 const roleById = Object.fromEntries(ROLES.map((role) => [role.id, role]));
 
 // Roles that write and run code; testing-noshot is Tester & debugger that checks without screenshots.
-const BUILD_ROLES = ['leader', 'code', 'design', 'model3d', 'testing', 'testing-noshot'];
+const BUILD_ROLES = ['leader', 'code', 'design', 'model3d', 'testing', 'testing-noshot', 'split'];
 // The roles that lead the chat: Planner (plans and delegates) or Leader (does the work itself). One per team.
 export const LEAD_ROLES = ['leader', 'planning'];
 // What a Leader does itself, for the rules that are meant for these roles (ruleFits).
@@ -194,12 +215,19 @@ const TESTING = ['testing', 'testing-noshot'];
 export const codePlannerOf = (multi) => multi.members.find((m) => m.roles.includes('code-planning')) || null;
 export const modelPlannerOf = (multi) => multi.members.find((m) => m.roles.includes('model3d-planning')) || null;
 const QUESTIONS_PER_TASK = 3;
+// Failure paths a coder's happy-path tests do not reach. In a live ledger run the advisor accepted code that left a
+// temporary file after a partial write and rejected valid state near MAX_SAFE_INTEGER; fault injection found both.
+const REVIEW_RISKS = 'Then check the failure paths that happy-path tests miss, where the task touches them: a write or rename that fails part-way (the old data must stay and temporary files must go), numbers near the safe-integer limit and sums whose order can change, text encoding (invalid UTF-8, CRLF, a BOM), keys that are numbers or prototype names, and empty or maximal input. For each risk the code does not visibly handle and no test covers, answer VERDICT: REVISE with the exact input or the fault to inject (for example, writeFileSync throws after writing part of the file) and the result it must give.';
 const REQUEST_MIN = 400;   // a shorter user message ("go on", "fix the jump") is not a request worth repeating
 // The lead's delegate call returns before Claude Code's MCP tool timeout (MCP_TOOL_TIMEOUT, 2 h in main.js) with
 // "still working"; the task goes on and mcp__multi__wait collects its report. A 2 h Qwen task lost its report.
 // A Jeep lead waited 105 min, then 60 more in wait, while the coder looped on suspension tuning for 2 h 45 min and
 // never reached the visuals: delegate and wait return every 15 min with the task's status, so the lead checks it.
 const DELEGATE_WAIT_MS = 15 * 60 * 1000;
+// The CLI runs MCP tool calls of one turn at the same time only when they say readOnlyHint; without it two panel
+// questions, or a panel and a WebSearch, run one after another. Only for tools that change no files and share no session
+// (not delegate, which writes, nor ask_advisor, whose one advice session two calls would share).
+const PARALLEL = { annotations: { readOnlyHint: true } };
 // In advisor mode a coder's first file change waits for its first question: Qwen asked 0 times in a 2 h run.
 const ADVISED_EDITS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const PLANNER_TURNS = 12;
@@ -210,10 +238,43 @@ const FIX_STAGE = /\bfix|\bround\b|\bretry\b|follow-?up|\bpolish/i;
 // advisor may read files (read-only, a few turns), since the log shortens what the coder read: without tools it saw a
 // spec only in part and contradicted it. The advice is kept short: the prompt asks for it, and longer text is cut here.
 export const advisorMode = (member) => member?.planMode === 'advisor';
-const ADVICE_CHARS = 3000;
+// The team's Advisor: any member and the lead may ask it about any task, not only the coder about code.
+export const advisorOf = (multi) => (advisorMode(codePlannerOf(multi)) ? codePlannerOf(multi) : null);
+// Claude's advisor: advice is typically 400-700 tokens; a longer answer is cut here with a note, like its max_tokens.
+const ADVICE_CHARS = 4000;
+// The advisor's visual direction (no log yet) may read the project; answers to questions come from the log alone.
 const ADVISOR_TURNS = 6;
-// A review reads the changed code and opens the screenshots: more turns than one answer.
-const REVIEW_TURNS = 14;
+// Claude's advisor has no conversation cap (max_uses is per turn); this only stops a runaway loop.
+const ADVISOR_QUESTIONS = 20;
+const FINISH_ROUNDS = 2;
+// The coder's last call before its report: Claude's "call advisor when you believe the task is complete", made strict.
+const COMPLETION_CHECK = [
+  'Check the work against the task one requirement at a time, from the transcript only.',
+  'For every feature, input class and edge case the task or spec names, say whether a check in the transcript actually exercised it (cite the command or test) or not. A pass count of the coder\'s own tests, fuzzer or harness shows only agreement on the inputs it generated: read its generator or cases and name the spec features it never produces (special characters inside words, empty and missing values, nesting, ranges, errors, the first and last element).',
+  // r9/r12: every fuzz suite of the coder passed while hidden cases failed where two features meet (a literal "$" next
+  // to an unquoted expansion); the advisor runs nothing, but it can write the inputs the coder's generators miss.
+  'Then write 10 to 20 adversarial inputs the transcript\'s checks never ran, one per line in a code block: combine the features at their boundaries (one feature\'s special characters next to or inside another feature\'s syntax, empty and multi-word values in every position, quoting around each). Tell the coder to run every one against the reference or the spec\'s examples and fix every mismatch before reporting.',
+  'List what is broken or unchecked, most important first, each with the probe that would show it.',
+  'End with exactly one line: "Status: done" when every requirement is met and checked and the adversarial inputs of your earlier check (if any) ran clean, otherwise "Status: not done".',
+].join('\n');
+const READ_TOOLS = ['Read', 'Glob', 'Grep'];
+const questionsOf = (planner) => (advisorMode(planner) ? ADVISOR_QUESTIONS : QUESTIONS_PER_TASK);
+// The advisor gets the asker's whole transcript, as Claude's advisor tool forwards it: entries are kept nearly in full
+// (TRAIL_SCALE times the clip of the short log) up to this total, newest kept.
+const ADVISOR_TRAIL_CHARS = 400000;
+const ADVISOR_TRAIL_SCALE = 20;
+// When and how to use the advisor: Claude's recommended executor prompt (advisor tool docs), adapted to the MCP tool.
+const ADVISOR_USE = (name, tool) => [
+  `${name} is your advisor, a stronger model. When you call ${tool}, Model Loom forwards your whole transcript: the task, every tool call you made and every result you saw. The question is optional; add one only when you are deciding something specific.`,
+  `Call ${tool} BEFORE substantive work: before writing, before committing to an interpretation, before building on an assumption. If the task requires orientation first (finding files, reading the spec, seeing what is there), do that, then call it. Orientation is not substantive work; writing, editing and declaring an answer are.`,
+  'Also call it:',
+  '- when you believe the task is complete. BEFORE this call, make your deliverable durable: write the files and save the result;',
+  '- when stuck: errors recurring, the approach not converging, results that do not fit;',
+  '- when considering a change of approach.',
+  'On tasks longer than a few steps, call it at least once before committing to an approach and once before declaring done. On short reactive steps where the next action is dictated by the tool output you just read, you do not need to keep calling.',
+  `Give the advice serious weight. If you follow a step and it fails empirically, or you have primary-source evidence that contradicts a specific claim (the file says X, the spec states Y), adapt. A passing self-test is not evidence the advice is wrong; it is evidence your test does not check what the advice is checking.`,
+  `If you have already retrieved data pointing one way and ${name} points another, do not silently switch: surface the conflict in one more call ("I found X, you suggest Y, which constraint breaks the tie?").`,
+].join('\n');
 const VERIFY_TIMEOUT_MS = 5 * 60 * 1000;
 const VERIFY_RETRIES = 2;
 
@@ -265,10 +326,24 @@ function formatVerification(results) {
     return `- ${command} → ${status}${timedOut ? ' (timed out)' : ''}${tail ? '\n' + tail : ''}`;
   }).join('\n');
 }
-function reviewVerdict(answer) {
-  const marker = /^[\t #>*_]*VERDICT[\t *_]*[:=–—-]?[\t *_]*(ACCEPT|REVISE)\b[\t *_.:,;!?]*/im;
-  return { revise: marker.exec(answer)?.[1].toUpperCase() === 'REVISE', text: answer.replace(marker, '').trim() };
+// The lead's record of what a member asked the Advisor, one line each: time, question, the start of the answer.
+const CONSULT_QUESTION_CHARS = 300;
+const CONSULT_ANSWER_CHARS = 400;
+const oneLine = (text, max) => {
+  const flat = String(text).replace(/\s+/g, ' ').trim();
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
+};
+export function consultLines(name, consults) {
+  if (!consults.length) return [];
+  return ['', `${name}'s questions to the Advisor (recorded by Model Loom, oldest first):`, ...consults.map(({ at, planner, question, answer, error, secs, sent, check }) => {
+    const time = new Date(at).toTimeString().slice(0, 8);
+    // Timing, so a slow team shows whether the wait was the Advisor or the coder's own work.
+    const took = secs != null ? ` [${check ? 'completion check; ' : ''}${secs} s, ${Math.round(sent / 1000)}k characters sent]` : '';
+    const reply = error ? `${planner} could not answer: ${oneLine(error, CONSULT_ANSWER_CHARS)}` : `${planner}: ${oneLine(answer, CONSULT_ANSWER_CHARS)}`;
+    return `- ${time} Q: ${oneLine(question, CONSULT_QUESTION_CHARS)} → ${reply}${took}`;
+  })];
 }
+
 // What the coder did while it works, sent with each question so the planner sees what the coder saw (like an advisor
 // reading the executor's transcript): its notes, tool calls and results, oldest first. Newest entries are kept within
 // the limit; a result keeps its start and its end, where errors are. since(n) gives only what came after entry n, so a
@@ -279,7 +354,7 @@ function resultText(content) {
   if (typeof content === 'string') return content;
   return (Array.isArray(content) ? content : []).map((block) => (block.type === 'text' ? block.text : `[${block.type}]`)).join('\n');
 }
-export function activityTrail(limit = TRAIL_CHARS) {
+export function activityTrail(limit = TRAIL_CHARS, scale = 1) {
   const entries = [];
   let size = 0;
   let count = 0;
@@ -296,16 +371,16 @@ export function activityTrail(limit = TRAIL_CHARS) {
       if (!Array.isArray(content)) return;
       if (message.type === 'assistant') {
         for (const block of content) {
-          if (block.type === 'text' && block.text?.trim()) add(`Note: ${clip(block.text.trim(), 800)}`);
+          if (block.type === 'text' && block.text?.trim()) add(`Note: ${clip(block.text.trim(), 800 * scale)}`);
           // Its own questions to the planner are already in the planner's session.
           else if (block.type === 'tool_use' && String(block.name).startsWith('mcp__planner__')) own.add(block.id);
-          else if (block.type === 'tool_use') add(`Call ${block.name}: ${clip(JSON.stringify(block.input ?? {}), 600)}`);
+          else if (block.type === 'tool_use') add(`Call ${block.name}: ${clip(JSON.stringify(block.input ?? {}), 600 * scale)}`);
         }
       } else if (message.type === 'user') {
         for (const block of content) {
           if (block.type !== 'tool_result' || own.delete(block.tool_use_id)) continue;
           const text = resultText(block.content).trim();
-          add(`Result${block.is_error ? ' (error)' : ''}: ${clip(text || '(empty)', 1500)}`);
+          add(`Result${block.is_error ? ' (error)' : ''}: ${clip(text || '(empty)', 1500 * scale)}`);
         }
       }
     },
@@ -337,7 +412,6 @@ export const markNoImageInput = (providerId) => { noImageProviders.add(providerI
 // when it holds Visual checker or Tester & debugger with screenshots, and the team gave the looking to no one else.
 export const plannerLooks = (planner, multi) => !!planner?.roles.some((id) => id === 'visual-checks' || id === 'testing')
   && !noScreenshots(planner, multi);
-const REVIEW_SHOTS = 4;
 // What a no-screenshot member may not call: the browser's screenshot, reading a picture, a screen capture in the shell.
 const PICTURE = /\.(?:png|jpe?g|gif|webp|bmp|tiff?|ico|avif|heic)$/i;
 const SCREENSHOT_COMMAND = /\bscreencapture\b|\bscrot\b|gnome-screenshot|playwright\s+screenshot|--screenshot\b|\.screenshot\(/i;
@@ -550,6 +624,8 @@ export function leadPrompt(multi, nameOf, hasServer = () => false, windows = new
       `- You do not implement code or run shell commands${customCode(lead.custom) ? ', except the files your Custom rules name' : ''}: HTML/CSS/JavaScript, file integration and shell work go to "${nameOf(coder.provider)}". You inspect with Read/Glob/Grep${checker ? '' : ' and review the result in the browser'}; your Text generator role (if selected) supplies the copy.`,
     ] : []),
     ...codePlanLines(multi, lead, coder, nameOf),
+    ...advisorLines(multi, lead, nameOf),
+    ...weaveLines(multi, nameOf),
     ...modelPlanLines(multi, lead, nameOf),
     ...visualLines(multi, lead, nameOf),
     ...(checker && noScreenshots(checker, multi) ? [
@@ -570,8 +646,11 @@ export function leadPrompt(multi, nameOf, hasServer = () => false, windows = new
       // A Jeep benchmark: the coder alone built the whole game in 34 min; the same brief split into a first slice, a
       // visual stage and a fix stage, each a fresh chat re-reading the project, took over 4 hours.
       // The same Jeep build as ONE delegation: 2 h 45 min on physics tuning, no page and no report; the lead saw nothing.
-      '- Build in 2-4 stages, ONE delegation per stage to the same coder (its chat goes on): e.g. core headless → visuals → required views. Each brief: stage goal, files, done-check, "report when it passes, or after ~30 min with what passes and fails". Review each report before the next stage.',
-      '- Budget: at most ~15% over the coder alone. Reports give the task time; your review and ONE fix round (all failures in one brief) stay within 15% of it. Then report to the user with what is open; more rounds only if asked.',
+      // 2026-12-05 Jeep, Qwen with an Opus lead: stage 1 "core with placeholder drawing" (11 min) and four visual
+      // stages took 43 min with no lighting yet; Qwen alone built the whole request in 14 min. A stage with
+      // placeholders is work done twice, and each new stage re-reads the project. The time-box keeps the report.
+      '- Delegate the whole request as ONE task to the coder, real visuals from the start, never a placeholder stage. Brief: plan, done-check with the required views, "report when it passes, or after ~25 min with what passes and fails". 2 stages only if one coder needs over ~30 min.',
+      '- Budget: at most ~15% over the coder alone. After the report: ONE review (2-3 screenshots, its checks), then ONE fix round with all failures in one brief to the same coder, stage "fix …". Then report to the user what is open; more rounds only if asked.',
       '- Choose ONE library/API and fallback; do not pass "A or B" architecture to the coder.',
       // Opus leading with GPT coding: the brief and the advice covered the code only, GPT chose the look and the lead redid it.
       '- Work the user sees (page, app UI, screen, HUD): add a block starting "Visual direction": mood, palette (hex), type, spacing, key components and states, or the design system to keep. Without it the coder picks a generic look.',
@@ -612,7 +691,10 @@ function leaderPrompt(multi, lead, nameOf, hasServer) {
     'How to work:',
     '- Work as a single AI would: read the project, write and change the code and files, run commands, tests and checks, and answer the user. Start the work right away: no plan up front, no stages, no briefs for steps you can do yourself.',
     '- Call a member only when the work needs what its role adds and you cannot do it yourself (an image, a video, speech, music, …), at the moment you need it; then go on with your own work and put its result in place yourself (paths in pages, code, files).',
-    '- Never hand code, tests, file integration or checking to a member, also not a small part of them.',
+    `- Never hand code, tests, file integration or checking to a member, also not a small part of them${splittersOf(multi).length >= 2 ? ', except as a part of a split (below)' : ''}.`,
+    ...splitLines(multi, nameOf),
+    ...advisorLines(multi, lead, nameOf),
+    ...weaveLines(multi, nameOf),
     ...visualLines(multi, lead, nameOf),
     ...mediaLines(team, nameOf, hasServer, true),
     ...(delegates ? [
@@ -627,13 +709,43 @@ function leaderPrompt(multi, lead, nameOf, hasServer) {
 function codePlanLines(multi, lead, coder, nameOf) {
   const planner = codePlannerOf(multi);
   if (!planner || !coder || coder === planner) return [];
-  const asks = `"${nameOf(coder.provider)}" may ask ${planner === lead ? 'you' : `"${nameOf(planner.provider)}"`} up to ${QUESTIONS_PER_TASK} questions per task while it works.`;
+  const asks = `"${nameOf(coder.provider)}" may ask ${planner === lead ? 'you' : `"${nameOf(planner.provider)}"`} up to ${questionsOf(planner)} questions per task while it works.`;
   if (advisorMode(planner)) {
     const who = planner === lead ? 'You hold the Code planner role as the advisor' : `The Code planner role is "${nameOf(planner.provider)}"'s, as the advisor`;
-    return [`- ${who}: Model Loom makes no implementation plan up front. "${nameOf(coder.provider)}" plans its own code and asks ${planner === lead ? 'a separate advisor session of yours' : 'it'} when it needs a decision; Model Loom sends its recent tool calls and results with each question. Write the brief as you would without a planner: what to build, why, the files involved and how to check it. Put the required test and build commands in delegate.verifyCommands so Model Loom runs them and the reviewer focuses on what they do not cover. Do not delegate to ${planner === lead ? 'yourself' : `"${nameOf(planner.provider)}"`} for a plan. ${asks}`];
+    return [`- ${who}: Model Loom makes no implementation plan up front. "${nameOf(coder.provider)}" plans its own code and consults ${planner === lead ? "a separate advisor session of yours" : "it"} before substantive work, when stuck and before its report, as with Claude's advisor tool; Model Loom forwards its whole transcript with each call. Write the brief as you would without a planner: what to build, why, the files involved and how to check it. Put the required test and build commands in delegate.verifyCommands so Model Loom runs them. Do not delegate to ${planner === lead ? 'yourself' : `"${nameOf(planner.provider)}"`} for a plan. ${asks}`];
   }
   if (planner === lead) return [`- You hold the Code planner role. For a change to existing code, the brief says what to change and why; leave the how out: Model Loom runs a separate planning session of yours that reads the code and adds the plan to the brief. For a new project, plan the build in stages and delegate one stage at a time, its plan in delegate.plan as {steps: [...], checks: [...], rationale?: string}: the skeleton (what, in what order, how and with what; files, what each owns, the interfaces between them) and the acceptance checks, about 10 short steps. No code, formulas, constants or step-by-step internals: the coder builds the inside of each part its own way. This skips duplicate code planning. Legacy "Implementation plan:" text remains supported. ${asks}`];
   return [`- The Code planner role is "${nameOf(planner.provider)}"'s: Model Loom has it plan each code task and adds the plan to the coder's brief. Your brief says what to build; leave how to the plan, and do not delegate to "${nameOf(planner.provider)}" for it. ${asks}`];
+}
+
+// A Weave team (the Loom mode): all the AIs work on every request from the start (weaveRequest, multi-panel.js).
+function weaveLines(multi, nameOf) {
+  const weavers = panelistsOf(multi);
+  if (weavers.length < 2) return [];
+  return [
+    `- This team weaves (Loom): ${weavers.map((m) => `"${nameOf(m.provider)}"`).join(', ')} all work on every request of the user at the same time. Each makes its own complete version; for a code task the other AIs write and test the code in their own copies of the project while you write yours here. Model Loom starts them together with the user's message, and a note with the message gives you the weave's id: you do not decide whether to weave, and you do not start it. For a code task call \`mcp__multi__weave_tests\` at the start with the id and a new test file: another AI writes it from the request while you implement.`,
+    '- Do not wait for the other AIs: solve the problem yourself now and start the work you can still change (reading, drafting, code). Before an irreversible step (a commit, deleting or sending something, telling the user the result) call `mcp__multi__weave_compare` with the id and your answer: you get where they differ from you, each point with the check that settles it, and their version of the code as a patch. Join the two: take the better solution of each part, yours or theirs, and check the joined result. Settle each point by evidence (run the check, read the file), run their tests, and tell the user what came from which AI and what is still open.',
+    '- Compare on every request with an answer, a decision or a change to check, also a routine one; skip it only for small talk. Call `mcp__multi__weave` only for a new hard problem you meet during the work, with the facts the AIs need and never your own hypothesis. Do not also delegate a woven question to the AIs one by one.',
+  ];
+}
+
+// A Split team (the other Loom mode): the leader divides a large task and builds its own share meanwhile (multi-split.js).
+function splitLines(multi, nameOf) {
+  const splitters = splittersOf(multi);
+  if (splitters.length < 2) return [];
+  return [
+    `- This team splits (Loom): ${splitters.map((m) => `"${nameOf(m.provider)}"`).join(', ')} build one task at the same time. This is the exception to "no plan up front" and to doing all code yourself. Split when the work has two or more areas in different files, each worth several minutes of building, that meet at an interface you can write down now (e.g. server and client, engine and UI, two independent modules, code and its docs). Do the rest alone: small changes, one bug, work in the same files, or steps that each need the result of the one before.`,
+    '- First read only what you need to divide the work. Then call `mcp__multi__split` once with the contract (exact names, signatures, data shapes, file paths, formats) and a part per other AI with its files; keep a share of about the same size for yourself, with the shared files (package.json, entry points, config, styles used by both). Every file not in a part is yours.',
+    '- The split returns at once: build your share now. While parts run, Model Loom refuses you their files and git commands that change the tree. If the contract must change, send `mcp__multi__update_task` to each part it touches.',
+    '- When your share is done, call `mcp__multi__split_join`; always join before you answer the user. Then integrate, run the full tests and the build yourself, fix small failures yourself, and tell the user who built what. Do not split again for fixes.',
+  ];
+}
+
+// The lead may ask the Advisor too, when the Advisor is another member.
+function advisorLines(multi, lead, nameOf) {
+  const advisor = advisorOf(multi);
+  if (!advisor || advisor === lead) return [];
+  return [`- "${nameOf(advisor.provider)}" is the team's Advisor: when you do not know how to do something, cannot find a tool for a step, or choose between approaches, ask it with \`mcp__multi__ask_advisor\` instead of guessing, and before you declare the user's task done. It does not see your chat, so give it the context. It reads files but runs nothing. Every member can ask it too; for them Model Loom forwards their whole transcript.`];
 }
 
 function modelPlanLines(multi, lead, nameOf) {
@@ -645,18 +757,20 @@ function modelPlanLines(multi, lead, nameOf) {
 
 // The system prompt of the Code planner AI when it plans or answers the coder (consult).
 function advisorPrompt(multi, planner, coder, nameOf) {
-  const shots = plannerLooks(planner, multi) ? `open at most ${REVIEW_SHOTS} saved screenshots that show the main requirements` : 'never open images';
   return [
-    `# Multi AI team "${multi.name}": Code planner, advisor`,
-    `You are ${nameOf(planner.provider)}, the advisor of "${nameOf(coder.provider)}", which writes the code. It plans its own work and asks you when it needs a decision; you only guide it.`,
-    'You get the task, a log of what the coder did (its notes, tool calls and results) and its question; later questions continue this conversation and bring only the new part of the log. You can read files (Read, Glob, Grep), nothing else.',
-    'The log shortens long entries, so it does not show the full text of what the coder read. Before a decision that depends on the task\'s requirements (a spec, an issue, acceptance criteria) or on exact code, read that file yourself: the requirements decide, never the log or your memory of how such things usually work. Read only what the answer needs; do not explore the project.',
-    'Answer with the decision first, then why in one or two sentences, the file and function it concerns, and the next one to three steps. Name a trap or a wrong assumption you see in the log, even if it did not ask about it.',
+    `# Multi AI team "${multi.name}": Advisor`,
+    `You are ${nameOf(planner.provider)}, the team's Advisor, a stronger model that "${nameOf(coder.provider)}" (${coder.roles.join(', ') || 'no roles'}) consults while it works, as Claude's advisor tool works: it plans its own work and calls you before substantive work, when stuck, when it considers a change of approach, and when it believes the task is complete. You only guide it; below, "the coder" means whoever asks.`,
+    'You get its task and its transcript: its notes, every tool call and every result, oldest first; later calls continue this conversation and bring only the new part. A question is optional: without one, advise on where it stands now. You have no tools: advise from the task and the transcript. When the answer depends on a file it has not read, tell it to read that file first and what to look for.',
+    'The requirements decide (the spec, the issue, the acceptance criteria in the task or in files it read), never your memory of how such things usually work.',
+    'Answer with the decision or the next step first, then why in one or two sentences, the file and function it concerns, and the next one to three steps. Name a trap or a wrong assumption you see in the transcript, even if it did not ask about it.',
+    // A live retest: the brief left the zero-balance output to the Advisor, no file held the contract, and the Advisor
+    // left it open; the coder shipped it undecided and the Advisor raised the same open question at the review.
+    'When the coder asks you to choose, or the task leaves a choice to you (the Advisor), always choose: name one option. When nothing in the transcript settles it, still choose the option that is safer for the task, mark it "Assumption:", and name the fact that would change it, so the lead can correct you. Never answer "it depends" or send the choice back to the coder.',
     'Name the requirements the coder\'s own checks do not cover yet, so it tests them before it reports the work done.',
     'You run nothing, so what you say about how a command, tool, library or the spec\'s example behaves is a guess: give it as a probe the coder runs before relying on it, never as a decision or exact code to copy. When the coder checks against a reference (an oracle command, a fuzzer, a reference implementation), have it first probe the reference itself on edge cases: no items or empty output, an error, the first and last element.',
-    'At most about 150 words. No code longer than a signature or a few lines where an exact detail matters. Do not restate the task or the log.',
-    'A request for a visual direction is different: the coder builds the look to it, so give exact values (hex colors, font sizes, spacing), about 200 words. Later, when the coder asks to depart from it, keep it unless the code or the task shows it does not work.',
-    `A review before the coder's report is different: check the result itself (read the changed code and the numbers; ${shots}), start with the VERDICT line it asks for, and list every problem that breaks the task, up to about 250 words.`,
+    `When the coder believes the task is complete, check the result in the transcript against the task one item at a time. Pass counts of its own tests or harness show only agreement with that harness: check what it measures; a fuzzer or random test covers only what its generator produces, so name the spec features it never generates. ${REVIEW_RISKS.replace(/answer VERDICT: REVISE with/, 'name')} List what still breaks the task, most important first, or say plainly that it is done.`,
+    'Usually 200 to 400 words; less when the step is simple. No code longer than a signature or a few lines where an exact detail matters. Do not restate the task or the transcript.',
+    'A request for a visual direction is different: the coder builds the look to it, so give exact values (hex colors, font sizes, spacing), about 200 words. Here you may read project files (Read, Glob, Grep). Later, when the coder asks to depart from it, keep it unless the code or the task shows it does not work.',
   ].join('\n');
 }
 
@@ -822,7 +936,7 @@ function memberPrompt(multi, member, nameOf, instructions, rules) {
     // wheels on an empty road; the lead's own look caught it, and the fix cost a whole extra stage.
     'Your report is evidence, not intent. Each acceptance item gets the command or check you ran in this task and the number or line it printed; what you did not measure in this task is listed as not verified. Never describe what a picture shows unless you opened that file in this task and the description is of that picture; "looks good", "fully visible" or "dense" need a measured value next to them (a probe value, pixel statistics of the region, a counter). When a measurement contradicts the brief, the measurement goes in the report.',
     // The same coder edited from memory 8 times, with text the files never had, and blamed the lead for rewriting them.
-    'Edit only from text you have seen in this task: an Edit\'s old_string is copied from a recent Read or Grep of that file. After your older steps are left out of what you are sent (marked "left out to save context"), your memory of a file is not exact: Read the lines first. No one else edits the project\'s files while you work; when an Edit does not match, the file is right and your memory is wrong.',
+    'Edit only from text you have seen in this task: an Edit\'s old_string is copied from a recent Read or Grep of that file. After your older steps are left out of what you are sent (marked "left out to save context"), your memory of a file is not exact: Read the lines first. ' + (splittersOf(multi).length >= 2 ? 'In a split the others change their own files while you work; when' : 'No one else edits the project\'s files while you work; when') + ' an Edit does not match, the file is right and your memory is wrong.',
     'When a command fails, find its cause before running it again: read the whole error, check --help, the path, the port or the process it needs. Change what the error points to; do not try variations one by one. A script you wrote for a check is kept in the project and reused, not rewritten for each check.',
     'Leave nothing running when you report: stop every server, browser or watcher you started (Model Loom stops what is left, and your report then says so). For pages and screenshots use mcp__page__page_check: it opens the page in its own window for one call and closes it.',
   ].filter(Boolean).join('\n');
@@ -853,10 +967,13 @@ export class MultiTeam {
     // it detached (nohup … & disown) too: Stop ends them all, not only the task's own process tree.
     this.teamMark = crypto.randomUUID();
     this.stopProcesses = stopProcesses;
-    // The code planner checks each coder report before the lead gets it (planningFor review).
+    // Advisor mode: a coder that changed files after its last question calls the advisor once more before its report.
     this.reviewReports = reviewReports;
     this.delegateWaitMs = delegateWaitMs;
     this.waiting = new Map();   // task id → its report's promise, after delegate returned "still working"
+    this.weaves = new Map();    // weave id → a weave running in the background (multi-panel.js)
+    this.splits = new Map();    // split id → its parts, running or ended (multi-split.js)
+    this.joinWaitMs = taskOptions.joinWaitMs ?? JOIN_WAIT_MS;
     this.fitMember = fitMember;
     this.contextWindow = contextWindow;   // async (providerId) → the AI's context window in tokens, 0 when unknown
     this.saveWindow = saveWindow;         // (providerId, usage) → remembers the window the member's model reported
@@ -1026,7 +1143,11 @@ export class MultiTeam {
   }
 
   // PreToolUse runs even under Allow everything, where canUseTool is skipped.
-  guardLeadTool({ tool_name: toolName, tool_input: input = {} }) {
+  guardLeadTool(call) {
+    for (const weave of this.weaves.values()) weave.leadWorked = true;
+    const { tool_name: toolName, tool_input: input = {} } = call;
+    const split = guardSplit(call, this.liveParts(), null, this.cwd);
+    if (split) return split;
     // A lead on its own server (a local or OpenAI-compatible model) gets the image's path, not its pixels.
     if (toolName === 'Read' && this.hasServer(this.lead.provider) && IMAGE_FILE.test(input.file_path || '')) {
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
@@ -1076,7 +1197,7 @@ export class MultiTeam {
             rules: z.array(z.string()).optional().describe('Rules the member follows for this task (file names from "Skills and rules for members")'),
             // A fresh chat costs the member a re-read of the files it needs (fast); a full one has to be compressed
             // first, which on a local model is minutes of the server writing a summary.
-            fresh: z.boolean().optional().describe('A visual stage (a `stage` about visuals, rendering, lighting, effects, UI) always starts fresh, whatever this says: name the files the member needs in the brief. true: the member starts a new chat for this task, without its memory of earlier tasks and with an empty context window. Use it when the task does not build on the member\'s last one (another feature or file). Left out, Model Loom starts a new chat when the member\'s context is half full or more, and keeps it otherwise; false keeps the chat in any case.'),
+            fresh: z.boolean().optional().describe('A visual stage (a `stage` about visuals, rendering, lighting, effects, UI) always starts fresh, whatever this says, except a fix round (stage named "fix …"), which goes on in the coder\'s chat: name the files the member needs in the brief. true: the member starts a new chat for this task, without its memory of earlier tasks and with an empty context window. Use it when the task does not build on the member\'s last one (another feature or file). Left out, Model Loom starts a new chat when the member\'s context is half full or more, and keeps it otherwise; false keeps the chat in any case.'),
           },
           async ({ member, task, skills, rules, fresh, plan, domain, stage, verification, verifyCommands }) => {
             const target = this.findMember(member);
@@ -1084,7 +1205,9 @@ export class MultiTeam {
             const { brief: assigned, unknown } = this.assigned(task, { skills, rules });
             // Left out by the lead, a member whose chat is half full starts afresh: a Jeep coder's physics fix went on
             // in the chat of its 21-minute build, overflowed 3 minutes in and waited 3.5 minutes for its summary.
-            const startFresh = visualStage(stage) || (fresh ?? this.crowded(target));
+            // A fix round goes on in the coder's chat (it knows the files it just wrote), unless the chat is full.
+            const fixing = FIX_STAGE.test(stage || '');
+            const startFresh = (visualStage(stage) && !fixing) || (fresh ?? this.crowded(target));
             const brief = this.withRequest(target, assigned, { fresh: startFresh });
             const look = seenWork([task, stage, this.request?.text].filter(Boolean).join('\n'));
             let id = null;
@@ -1100,16 +1223,104 @@ export class MultiTeam {
             if (pending) return this.reportOf(pending.settled, id, pending.member);
             const task = this.tasks.status(id);
             return { content: [{ type: 'text', text: task ? `No report is pending for ${id}; its status: ${JSON.stringify(task)}` : `No task ${id}.` }], isError: !task };
-          }),
+          }, PARALLEL),
         tool('update_task', 'Send a clarification to an existing active or queued task without starting another worker. Delivered through its SDK input at the next message boundary; an in-flight tool is not interrupted. Use this for small corrections instead of a new delegate call.',
           { id: z.string(), message: z.string().trim().min(1).max(12000) },
           async ({ id, message }) => {
             const update = this.tasks.updateTask(id, message);
             return { content: [{ type: 'text', text: JSON.stringify(update) }], ...(!update.accepted ? { isError: true } : {}) };
           }),
-        tool('status', 'Read task state before waiting, cancelling or delegating again. Silence is not proof of a hung model.',
+        ...(advisorOf(this.multi) && advisorOf(this.multi) !== this.lead ? [tool('ask_advisor', `Ask ${this.nameOf(advisorOf(this.multi).provider)}, the team's Advisor (a stronger model): before substantive work, when stuck, when changing approach, and before you declare the user's task done. It does not see your chat, so give it the context: what you are deciding, what you found, the options and which you lean to. It reads project files but runs nothing.`,
+          { question: z.string().trim().min(1).describe('What you need to know or decide, what you already know, the options and which one you lean to.') },
+          async ({ question }) => {
+            const advisor = advisorOf(this.multi);
+            this.leadAdvice ||= { session: null };
+            try {
+              const text = await this.consult(advisor, this.lead, `# Question from ${this.nameOf(this.lead.provider)}, the lead (no transcript: you may read project files)\n${question}`, this.leadAdvice, 'advice', undefined, { tools: READ_TOOLS });
+              return { content: [{ type: 'text', text: text || '(no answer)' }] };
+            } catch (error) {
+              return { content: [{ type: 'text', text: `${this.nameOf(advisor.provider)} could not answer: ${error.message}. Decide yourself.` }], isError: true };
+            }
+          })] : []),
+        ...(panelistsOf(this.multi).length >= 2 ? [tool('weave', `Start one more weave, for a hard problem you met during the work. The user's message already has its own weave, started by Model Loom: never start it again. The other AIs of the team (${this.weaveOthers().map((m) => this.nameOf(m.provider)).join(', ')}) solve it on their own in the background as skeptics, and for a code task one of them writes independent tests into a new file. Returns at once with an id: solve it yourself meanwhile, then call weave_compare with your answer.`,
+          {
+            question: z.string().trim().min(1).describe('The problem as the user put it, with what the answer must deliver. Not your own hypothesis or preferred answer.'),
+            context: z.string().optional().describe('Facts the AIs need: project paths, constraints, what was already tried and what happened'),
+            criteria: z.string().optional().describe('What decides the best answer, e.g. correctness first, then cost, then simplicity'),
+            tests: z.string().optional().describe('For a code task: a new project-relative test file (e.g. tests/cache.weave.test.mjs) another AI writes from the request while you implement. Must not exist yet.'),
+          },
+          async ({ question, context, criteria, tests }) => {
+            try {
+              const others = this.weaveOthers();
+              const { id, weave } = this.beginWeave({ question, context, criteria, tests });
+              return { content: [{ type: 'text', text: `Weave ${id} started: ${others.map((m) => this.nameOf(m.provider)).join(', ')} ${others.length > 1 ? 'solve' : 'solves'} it on ${others.length > 1 ? 'their' : 'its'} own${weave.tests ? `, and ${weave.tests.name} writes tests into ${weave.tests.file}` : ''}. Do not wait: solve it yourself now and start the work you can still change. Before an irreversible step or your final answer, call mcp__multi__weave_compare with id "${id}" and your answer.` }] };
+            } catch (error) {
+              return { content: [{ type: 'text', text: `The weave failed: ${error.message}` }], isError: true };
+            }
+          }, PARALLEL),
+        tool('weave_tests', 'For a code task: another AI writes independent tests for a weave that already runs, from the request alone, into a new file while you implement. Returns at once; weave_compare waits for the file.',
+          {
+            id: z.string().describe('The id of the weave'),
+            file: z.string().trim().min(1).describe('A new project-relative test file, e.g. tests/cache.weave.test.mjs. Must not exist yet.'),
+          },
+          async ({ id, file }) => {
+            const weave = this.weaves.get(id);
+            if (!weave) return { content: [{ type: 'text', text: `No weave ${id}. Weaves: ${[...this.weaves.keys()].join(', ') || 'none'}.` }], isError: true };
+            try {
+              addTests(weave, { file, cwd: this.cwd, ask: this.weaveAsk(), names: this.weaveNames() });
+              return { content: [{ type: 'text', text: `${weave.tests.name} writes tests into ${weave.tests.file}. Go on; weave_compare returns them.` }] };
+            } catch (error) {
+              return { content: [{ type: 'text', text: `No tests: ${error.message}` }], isError: true };
+            }
+          }, PARALLEL),
+        tool('weave_compare', 'Compare your answer with the other answers of a weave. Waits for them if they are still working. Returns only the points where they differ from yours, each with the check that settles it, the independent tests if any, and the other answers.',
+          {
+            id: z.string().describe('The id of the weave: from the note with the user\'s message, or as weave returned it'),
+            answer: z.string().trim().min(1).describe('Your own answer, complete enough to compare: the solution, its evidence, assumptions and risks'),
+          },
+          async ({ id, answer }) => {
+            const weave = this.weaves.get(id);
+            if (!weave) return { content: [{ type: 'text', text: `No weave ${id}. Weaves: ${[...this.weaves.keys()].join(', ') || 'none'}.` }], isError: true };
+            try {
+              let timer;
+              const ready = await Promise.race([weave.ready.then(() => true), new Promise((resolve) => { timer = setTimeout(resolve, READY_WAIT_MS, false); })]);
+              clearTimeout(timer);
+              if (!ready) return { content: [{ type: 'text', text: `Still working on ${weave.seats.filter((seat) => !seat.solution && !seat.error).map((seat) => seat.name).join(', ') || 'the tests'}, ${Math.round((Date.now() - weave.started) / 60000)} min since the start: not compared yet. Check your own version further, then call weave_compare again with the same id. See status; cancel its task only if it makes no progress.` }] };
+              const text = await compareWeave(weave, answer, { ask: this.weaveAsk(), names: this.weaveNames() });
+              weave.compared = true;
+              return { content: [{ type: 'text', text }] };
+            } catch (error) {
+              return { content: [{ type: 'text', text: `The comparison failed: ${error.message}` }], isError: true };
+            }
+          }, PARALLEL)] : []),
+        ...(splittersOf(this.multi).length >= 2 ? [tool('split', `Divide a large task: the other AIs (${this.splitOthers().map((m) => this.nameOf(m.provider)).join(', ')}) build their parts in the background, each only in its own files, while you build the rest. Returns at once with an id; call split_join when your share is done.`,
+          {
+            contract: z.string().trim().min(1).describe('The interface between the parts that everyone builds to: exact names, signatures, data shapes, file paths, formats'),
+            parts: z.array(z.object({
+              member: z.string().describe(`One of: ${this.splitOthers().map((m) => this.nameOf(m.provider)).join(', ')}; one part per AI`),
+              task: z.string().trim().min(1).describe('What to build and how it is checked alone'),
+              files: z.array(z.string().trim().min(1)).min(1).describe('The files and folders this part writes, relative to the project, existing or new. No patterns; no path may be in two parts. Everything else is yours.'),
+              verifyCommands: z.array(z.string().trim().min(1)).max(10).optional().describe('Commands that check this part alone and write no files; they run while you are in the middle of your work, so never the whole test suite or build'),
+            })).min(1),
+            mine: z.string().trim().min(1).describe('The share you build yourself, in a sentence or two: the other AIs get it'),
+          },
+          async (request) => {
+            try {
+              return { content: [{ type: 'text', text: this.startSplit(request) }] };
+            } catch (error) {
+              return { content: [{ type: 'text', text: `The split did not start: ${error.message}. Nothing runs.` }], isError: true };
+            }
+          }),
+        tool('split_join', 'Collect the parts of a split: waits for them up to 5 minutes, then returns their reports and the files that changed, or the status of those still working.',
+          { id: z.string().describe('The id split returned') },
+          async ({ id }) => {
+            const split = this.splits.get(id);
+            if (!split) return { content: [{ type: 'text', text: `No split ${id}. Splits: ${[...this.splits.keys()].join(', ') || 'none'}.` }], isError: true };
+            return { content: [{ type: 'text', text: await this.joinSplit(split) }] };
+          }, PARALLEL)] : []),
+        tool('status','Read task state before waiting, cancelling or delegating again. Silence is not proof of a hung model.',
           { id: z.string().optional().describe('Task id, or omit for recent tasks') },
-          async ({ id }) => ({ content: [{ type: 'text', text: JSON.stringify(this.tasks.status(id)) }] })),
+          async ({ id }) => ({ content: [{ type: 'text', text: JSON.stringify(this.tasks.status(id)) }] }), PARALLEL),
         tool('cancel', 'Cancel a queued or running task. Running tasks retain ownership until their worker exits.',
           { id: z.string().describe('Task id returned by status') },
           async ({ id }) => {
@@ -1120,6 +1331,123 @@ export class MultiTeam {
           }),
       ],
     });
+  }
+
+  // The weavers besides the lead, and the sessions they weave in (multi-panel.js).
+  weaveOthers() {
+    return panelistsOf(this.multi).filter((m) => m !== this.lead);
+  }
+
+  beginWeave({ question, context, criteria, tests }) {
+    // The copies of finished weaves were kept for the lead to join from.
+    for (const old of this.weaves.values()) if (old.compared) for (const seat of old.seats) if (seat.copy) { removeCopy(seat.copy); seat.copy = null; }
+    const weave = startWeave({ others: this.weaveOthers(), question, context, criteria, tests, cwd: this.cwd, nameOf: this.nameOf, names: this.weaveNames(), ask: this.weaveAsk(),
+      copy: this.session?.permissionMode === 'plan' ? null : async () => {
+        const copy = await copyProject(this.cwd);
+        if (this.closed) removeCopy(copy);
+        return copy;
+      } });
+    const id = `weave-${this.weaves.size + 1}`;
+    this.weaves.set(id, weave);
+    return { id, weave };
+  }
+
+  // The user's own message starts all the AIs at once; the lead gets the id with the message (weaveNote). talk() → the
+  // end of the conversation before it. A slash command and a message without text start nothing.
+  weaveRequest(text, { attachments = [], talk = () => '' } = {}) {
+    const question = typeof text === 'string' ? text.trim() : '';
+    if (!question || question.startsWith('/') || panelistsOf(this.multi).length < 2 || !this.weaveOthers().length) return '';
+    let before = '';
+    try { before = talk() || ''; } catch { /* the chat file may have moved: the message goes alone */ }
+    const files = attachments.filter((item) => item.kind !== 'skill').map((item) => item.path ? `- ${item.path}` : '- an image you cannot see: name what depends on it as an assumption');
+    const context = [
+      ...(before ? [`The conversation before this message (background; the problem is the message itself):\n${anonymized(before, this.weaveNames())}`] : []),
+      ...(files.length ? [`Attached by the user:\n${files.join('\n')}`] : []),
+    ].join('\n\n');
+    const { id, weave } = this.beginWeave({ question, context });
+    weave.fromUser = true;
+    return id;
+  }
+
+  // Goes to the lead with the user's message (turnReminder). Not used up by reading, as a refused Codex steer asks twice:
+  // a weave leaves the list when it is compared or stopped.
+  weaveNote() {
+    const open = [...this.weaves].filter(([, weave]) => weave.fromUser && !weave.compared).slice(-3);
+    if (!open.length) return '';
+    return [
+      '# Weave: the other AIs already work on the user\'s message',
+      ...open.map(([id, weave]) => `- ${id}: ${weave.seats.map((seat) => seat.name).join(', ')} on "${weave.question.replace(/\s+/g, ' ').slice(0, 120)}"`),
+      'Do not start it again and do not wait: work yourself now. Before your final answer or an irreversible step call mcp__multi__weave_compare with the id of the request you answer (the newest, unless an earlier one is still open) and your answer. For a code task call mcp__multi__weave_tests first. Skip the comparison only for small talk with nothing to check.',
+    ].join('\n');
+  }
+
+  // The lead ends its turn without the other version: once per request it is sent back to join it. '' lets it end.
+  weaveStop() {
+    const [id, weave] = [...this.weaves].filter(([, item]) => item.fromUser).at(-1) || [];
+    if (!weave || weave.compared || weave.reminded || !weave.leadWorked) return '';
+    weave.reminded = true;
+    return `The other AIs made their own version of this request (${id}) and you have not joined it. Call mcp__multi__weave_compare with id "${id}" and your answer, take the better solution of each point, then finish. End without it only if there was nothing to solve.`;
+  }
+
+  weaveNames() {
+    return [...new Set(this.multi.members.map((m) => this.nameOf(m.provider)))];
+  }
+
+  weaveAsk() {
+    const steps = { solve: 'making its own version…', tests: 'writing independent tests…', compare: 'comparing its answer with the lead\'s…' };
+    return (member, prompt, { ref, step, signal, copy }) => this.consult(member, this.lead, prompt, ref, 'weave', undefined,
+      { turns: PANEL_TURNS[copy && step === 'solve' ? 'build' : step], tools: copy && step === 'solve' ? BUILD_TOOLS : PANEL_TOOLS, system: panelSystem(step, copy), label: steps[step], overlap: true, signal, copy });
+  }
+
+  splitOthers() {
+    return splittersOf(this.multi).filter((m) => m !== this.lead && !onlyTools(m, this.hasServer));
+  }
+
+  // The parts whose workers have not ended: their files are theirs alone (guardSplit).
+  liveParts() {
+    return [...this.splits.values()].flatMap((split) => split.parts.filter((part) => !part.ended));
+  }
+
+  // Checks everything first, so a refused split starts no part. A part takes its files before its task starts and
+  // gives them back when the worker has ended, also after a failure, a usage limit, cancel or Stop.
+  startSplit({ contract, parts: wanted, mine }) {
+    const others = this.splitOthers();
+    const parts = wanted.map(({ member: name, task, files, verifyCommands }) => {
+      const member = others.find((m) => m === this.findMember(name));
+      if (!member) throw new Error(`no AI named "${name}" takes parts (${others.map((m) => this.nameOf(m.provider)).join(', ')})`);
+      return { member, name: this.nameOf(member.provider), task, files, verifyCommands, jobId: null, ended: false };
+    });
+    if (new Set(parts.map((part) => part.member)).size < parts.length) throw new Error('one AI has two parts: give it one part with both tasks');
+    for (const part of parts) {
+      const blocked = this.usage?.blocked(part.member.provider);
+      if (blocked) throw new Error(blocked);
+    }
+    // A task given before the split knows nothing of its files.
+    const busy = [...this.tasks.jobs.values()].find((job) => job.finishedAt === null && !job.overlap);
+    if (busy) throw new Error(`${this.nameOf(busy.provider)} is still working on ${busy.id}: wait for it or cancel it first`);
+    ownership(this.cwd, parts).forEach((owned, i) => { parts[i].owned = owned; });
+    const split = { id: `split-${this.splits.size + 1}`, parts, startedAt: Date.now(), backup: backup(this.cwd, parts.flatMap((part) => part.files)) };
+    this.splits.set(split.id, split);
+    for (const part of parts) {
+      const others = [`- ${this.nameOf(this.lead.provider)}, the lead: ${mine} It owns every file no part names.`,
+        ...parts.filter((p) => p !== part).map((p) => `- ${p.name}: ${p.task.split('\n')[0].slice(0, 300)} (${p.files.join(', ')})`)];
+      const fresh = this.crowded(part.member);
+      const brief = this.withRequest(part.member, `${partBrief({ contract, task: part.task, files: part.files, others })}\n\n${instructionLines(this.cwd)}`, { fresh });
+      part.done = this.run(part.member, brief, { fresh, roles: [], stage: `part of ${split.id}`, verifyCommands: part.verifyCommands,
+        onJob: (id) => { part.jobId = id; } })
+        .then((report) => { part.report = report; }, (error) => { part.error = error.message; })
+        .finally(() => { part.ended = true; });
+    }
+    return `${split.id} started: ${parts.map((part) => `${part.name} (${part.jobId}) builds in ${part.files.join(', ')}`).join('; ')}. Build your share now, in the other files; do not wait. When it is done, call mcp__multi__split_join with id "${split.id}".`;
+  }
+
+  async joinSplit(split) {
+    let timer;
+    await Promise.race([Promise.all(split.parts.map((part) => part.done)), new Promise((resolve) => { timer = setTimeout(resolve, this.joinWaitMs); })]);
+    clearTimeout(timer);
+    const text = joinText(split, this.cwd, (id) => this.tasks.status(id));
+    for (const part of split.parts) if (part.ended) part.reported = true;
+    return text;
   }
 
   // A member's report, or "still working" when the task outlasts delegateWaitMs; the task is not stopped.
@@ -1157,7 +1485,8 @@ export class MultiTeam {
     if (options.verification) task += '\n\n# Required verification\n' + options.verification;
     const plan = normalizePlan(options.plan);
     task += '\n\n# Stage execution contract\nDeliver only this stage and report measured checks with mcp__task__checkpoint. There is no automatic time limit. After 7 minutes without activity, a routine status check asks whether the task is healthy, stalled or looping. Briefly report evidence and continue if healthy; do not finish or restart solely because time passed or a check failed twice.';
-    return this.tasks.run(member.provider, member.roles.filter(id => roleById[id]?.writes),
+    // roles: a part of a split has none; its files are divided, so two AIs with the same role may build at once.
+    return this.tasks.run(member.provider, options.roles || member.roles.filter(id => roleById[id]?.writes),
       job => this.work(member, task, { ...options, plan, job }), options);
   }
 
@@ -1196,12 +1525,16 @@ export class MultiTeam {
       if (fitted) this.memberSessions.set(member.provider, fitted);
     }
     const plans = recovered ? [] : (domain ? [domain] : ['code', 'model3d']).map((domain) => this.planningFor(member, task, domain, plan, job, look, stage)).filter(Boolean);
+    // Every member may ask the Advisor; a coder already asks it through ask_code_planner.
+    const advice = recovered || plans.some((p) => p.advice) ? null : this.adviceFor(member, task, job);
+    if (advice) plans.push(advice);
     const planning = plans.length ? {
       brief: async () => { for (const plan of plans) task = await plan.brief(task); return task; },
       prompt: plans.map((plan) => plan.prompt).join('\n\n'),
       observe: (message) => { for (const plan of plans) plan.observe(message); },
       gate: (toolName) => plans.map((plan) => plan.gate?.(toolName)).find(Boolean) || null,
-      review: plans.find((plan) => plan.review)?.review || null,
+      consults: () => plans.flatMap((plan) => plan.consults?.() || []),
+      finish: () => plans.map((plan) => plan.finish?.()).find(Boolean) || null,
       server: createSdkMcpServer({ name: 'planner', alwaysLoad: true, version: '1.0.0', tools: plans.flatMap((plan) => plan.tools) }),
     } : null;
     if (plan && !recovered) task += advisorMode(codePlannerOf(this.multi)) && member.roles.includes('code')
@@ -1230,8 +1563,6 @@ export class MultiTeam {
     // left running held its finished report back for 12 minutes: the task ends with its report, so they are stopped.
     const background = new Map();
     let stopped = [];
-    let reviewed = false;
-    let reviewNote = '';
     let checks = '';
     let result = '';
     let lastNote = '';
@@ -1241,6 +1572,11 @@ export class MultiTeam {
     const hints = failureHints();
     const probes = new ProbeHints();
     const repeats = guardRepeats({ hint: 'If the brief cannot be done this way, end with your report and say what is missing.', onStop: progress });
+    // A tool call written as text (Qwen's <tool_call><function=Write>…) ends the turn with nothing run, and the
+    // half-done task went back to the lead as a report: in the Jeep run three rounds in a row (~11 min) were lost
+    // that way. The chat's own guard sends the member back to call the tool instead.
+    let memberTools = [];
+    const textCalls = guardStop(() => memberTools);
     // Fix-and-look rounds: 3, then one batch and a final look, then the report (visual-passes.js).
     const looks = new VisualPasses({ visual: (call) => screenshotCall(call) || call.tool_name === 'mcp__page__page_check', stamp: () => newestChange(this.cwd) });
     // The member's context while it works, not only at the end of its task: at most every few seconds, one at a time.
@@ -1287,6 +1623,8 @@ export class MultiTeam {
           // A member in a loop of identical calls is refused, then stopped; its report goes back to the lead.
           // A no-screenshot tester is refused screenshots and pictures.
           hooks: { PreToolUse: [{ hooks: [async (call) => {
+            const split = guardSplit(call, this.liveParts(), job?.id, this.cwd);
+            if (split) return split;
             // An AI without image input may still save PNGs from the shell for the lead; it only must not see them.
             const savesOnly = call.tool_name === 'Bash' && noImageInput(member) && !noShotRole(member)
               && !(visualOf(this.multi) && visualOf(this.multi) !== member);
@@ -1294,6 +1632,7 @@ export class MultiTeam {
             // Advisor mode: the first file change waits for the coder's first question.
             const ask = planning?.gate(call.tool_name);
             if (ask) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: ask } };
+            textCalls.toolRan();
             const look = looks.check(call);
             if (job) job.visualRounds = looks.rounds;
             if (look) {
@@ -1303,6 +1642,8 @@ export class MultiTeam {
             return repeats.check(call);
           }] }],
             // A failed Edit gets the file's current lines; a command failing again and again, a request for its cause.
+            // Only the text-call part: a member's report often ends with next steps for the lead, which is not a promise.
+            Stop: [{ hooks: [async (call) => (writesToolCallAsText(call.last_assistant_message) ? textCalls.stop(call) : {})] }],
             PostToolUseFailure: [{ hooks: [async (call) => {
               const text = hints.check(call);
               return text ? { hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: text } } : {};
@@ -1362,6 +1703,7 @@ export class MultiTeam {
           }
         }
         if (message.type === 'system' && message.subtype === 'init') {
+          memberTools = message.tools || [];
           this.memberSessions.set(member.provider, message.session_id);
           this.linkChat?.(message.session_id);
         }
@@ -1406,22 +1748,11 @@ export class MultiTeam {
             }
             checks = `# Checks Model Loom ran\n${failures.length ? `${failures.length} of ${results.length} still fail after ${verificationRetries} fix rounds.\n` : ''}${formatVerification(results)}`;
           }
-          // One review by the code planner before the report goes to the lead; a REVISE goes back to the coder once.
-          if (!message.is_error && this.reviewReports && planning?.review && !reviewed && !recovered && !abortController.signal.aborted) {
-            reviewed = true;
-            const planner = this.nameOf(codePlannerOf(this.multi)?.provider);
-            if (job) this.tasks.activity(job, { phase: 'planning', waitingFor: 'planner response' }, `${planner} reviews the result…`);
-            else progress(`${planner} reviews the result…`);
-            const verdict = await planning.review(message.result || '', checks).catch((error) => ({ revise: false, text: '', error: error.message }));
-            if (verdict.revise && verdict.text) {
-              reviewNote = `${planner} reviewed the first report and asked for changes:\n${verdict.text}`;
-              input.push({ type: 'user', message: { role: 'user', content: `# Review from ${planner} before your report reaches the lead\nYour result does not meet the task yet:\n${verdict.text}\n\nFix these, check them again by measurement, then write your report again: what you changed for each point, and the evidence.` },
-                parent_tool_use_id: null, session_id: this.memberSessions.get(member.provider) || '' });
-              continue;
-            }
-            reviewNote = verdict.error ? `${planner} could not review the result: ${verdict.error}`
-              : verdict.revise ? `${planner} requested changes without listing any problems.`
-              : `${planner} reviewed the result and accepted it${verdict.text ? `: ${verdict.text}` : '.'}`;
+          // Advisor mode: one more call to the advisor before the report, when files changed after the last one.
+          const finish = !message.is_error && this.reviewReports && !recovered && !abortController.signal.aborted ? planning?.finish?.() : null;
+          if (finish) {
+            input.push({ type: 'user', message: { role: 'user', content: finish }, parent_tool_use_id: null, session_id: this.memberSessions.get(member.provider) || '' });
+            continue;
           }
           toolAccess?.endTurn?.();
           result = message.result || '';
@@ -1485,7 +1816,7 @@ export class MultiTeam {
     return [
       `Report from ${name}${minutes ? ` (the task took ${minutes} min)` : ''}:`,
       result || '(no report)',
-      ...(reviewNote ? ['', reviewNote] : []),
+      ...consultLines(name, planning?.consults?.() || []),
       ...(checks ? ['', checks] : []),
       ...(stopped.length ? ['', `Model Loom stopped what it left running in the background when it reported: ${stopped.join('; ')}.`] : []),
       ...(files.size ? ['', 'Files it wrote:', ...[...files].map((f) => `- ${f}`)] : []),
@@ -1542,29 +1873,56 @@ export class MultiTeam {
     // A failed question counts too: an unreachable advisor must not block the coder's edits.
     let consulted = false;
     let refunds = 0;
-    const trail = activityTrail();
+    // Model Loom's own record of the questions, for the lead's report: the coder's retelling of the exchange is not
+    // evidence, and a lead had to ask for it separately.
+    const consults = [];
+    const advisor = !modeling && advisorMode(planner);
+    const trail = advisor ? activityTrail(ADVISOR_TRAIL_CHARS, ADVISOR_TRAIL_SCALE) : activityTrail();
     let sent = 0;
     const coderName = this.nameOf(member.provider);
-    const advisor = !modeling && advisorMode(planner);
+    const limit = questionsOf(planner);
+    // A file change after its last call: the report waits for one more call, as Claude's advisor is called before
+    // declaring done. Asked once per task, so a coder that does not call still reports.
+    let changed = false;
+    // Completion checks asked before the report: a second one only when the first said "not done" and the coder
+    // changed files after it. Round 9 (shexp): the coder's fuzzer never generated a literal "$" in a word, its 37k/0
+    // passed the advisor's general advice, and 255 of 13000 hidden cases failed.
+    let finishRounds = 0;
+    let checkPending = false;
+    let open = false;
+    // r12: the coder called the advisor itself after its last edit, so no check was asked; the advisor's "not closed
+    // yet" was ignored and the report went out with 247 of 13000 hidden cases wrong. Any task with file changes now ends
+    // with a completion check, again after later edits, and a "not done" sends the coder back even without edits.
+    let edited = false;
+    let checked = false;
+    // r14: a coder wrote every file from the shell (no Write or Edit), so no change was seen and no check was asked.
+    // The project's newest file time catches those too.
+    const stamp = () => (advisor ? newestChange(this.cwd) : 0);
+    let stampAt = stamp();
     let briefed = task;
     const consult = (text, options) => this.consult(planner, member, text, ref, domain, job, options);
     return {
       observe: (message) => trail.observe(message),
-      gate: !advisor ? null : (toolName) => (consulted || !ADVISED_EDITS.has(toolName) ? null
-        : `Before your first file change, ask ${plannerName} with mcp__planner__ask_code_planner: the approach you plan, the options and which you lean to, and the risks you see. This question is required once per task; then make the change.`),
-      // Before the coder's report goes to the lead, the planner checks it. A coder told to ask "before you report a
+      gate: !advisor ? null : (toolName) => {
+        if (!ADVISED_EDITS.has(toolName)) return null;
+        if (!consulted) return `Before your first file change, ask ${plannerName} with mcp__planner__ask_code_planner (Claude's advisor rule: consult after orientation, before substantive work). This call is required once per task; then make the change.`;
+        changed = true;
+        edited = true;
+        return null;
+      },
+      // Advisor mode: before the report reaches the lead, the coder's own call to the advisor (Claude's "call advisor
+      // when you believe the task is complete"). Asked, not left to the prompt: a coder told to ask "before you report a
       // non-trivial change as done" asked 0 times in 4 stages, and its own screenshots passed its own review.
-      // Advisor mode only: in plan mode the planner already planned the task before the coder started.
-      review: !advisor ? null : async (report, checks) => {
-        const context = `# The task ${coderName} worked on\n${briefed}\n\n`;
-        const activity = trail.since(0);
-        const evidence = checks ? `${checks}\n\nModel Loom measured the outcomes above. Do not re-verify what the commands already prove. Focus on what they cannot prove: the coder's own harness or oracle, edge cases, and requirements no command covers.\n\n` : '';
-        const log = activity.text ? `# What ${coderName} did (its notes, tool calls and results, oldest first${activity.dropped ? '; earlier ones left out' : ''})\nLong entries are shortened in this log only.\n${activity.text}\n\n` : '';
-        const look = plannerLooks(planner, this.multi)
-          ? `Open the screenshots it saved (Read the PNG paths in its report or log), at most ${REVIEW_SHOTS}: the ones that show the task's main requirements, desktop before mobile. Judge what they show yourself, not its description of them.`
-          : 'Do not open images: judge by the numbers, the code and the log, and name what only a look at the screenshots can settle.';
-        const answer = await this.consult(planner, member, `${context}${log}# Review before the report\n${coderName} is about to report this to the lead:\n${report}\n\n${evidence}Check the result against the task before the lead sees it. Read the changed code where the task is at risk. When the coder's evidence is its own tests or a comparison harness (fuzzer, oracle, reference runner, snapshot), pass counts show only agreement with that harness. Read the harness code and check what it measures against the task's requirements, including how it parses raw output and handles empty output or zero items, the error path, and the first and last element. If the code alone cannot settle whether the harness measures what the task requires, answer VERDICT: REVISE with the exact inputs the coder must run and ask for the raw harness output and the solution's output for each input. ${look} Check what the brief asked for one item at a time. Answer with VERDICT: ACCEPT on the first line when the result meets the task, or VERDICT: REVISE and then the concrete problems, most important first, each with the file or the place on screen and what must change. Do not ask for polish beyond the task.`, { session: null }, domain, job, { turns: REVIEW_TURNS }) || '';
-        return reviewVerdict(answer);
+      finish: !advisor ? null : () => {
+        // A check it was asked for and did not make: it reports as it is.
+        if (checkPending || asked >= limit || finishRounds >= FINISH_ROUNDS) return null;
+        if (!edited && stamp() > stampAt) edited = true;
+        if (!checked ? !edited : !edited && !open) return null;
+        finishRounds++;
+        checkPending = true;
+        return checked && open
+          ? `# Before your report\n${plannerName}'s completion check found the task not done. Fix what it named, or run the probe that shows a point is wrong, then call mcp__planner__ask_code_planner once more for the completion check. Then write your report again (what you changed for each point it raised, and the evidence).`
+          : `# Before your report\nYou changed files ${checked ? `after ${plannerName}'s last completion check` : 'in this task'}. Your files are saved, so call mcp__planner__ask_code_planner now for the completion check: you believe the task is complete. Then act on its advice and write your report again (what you changed for each point it raised, and the evidence).`;
       },
       brief: async (currentTask = task) => {
         const task = currentTask;
@@ -1574,7 +1932,7 @@ export class MultiTeam {
           if (!needDirection) return task;
           // Advisor mode makes no plan, so without this the coder chose the whole look itself.
           try {
-            const direction = await consult(`# Visual direction\nThis task changes what the user sees. Before ${coderName} starts, give the visual direction it builds to: ${DIRECTION_ITEMS}. Exact values, no code, about 200 words. Start with the line "Visual direction".\n\n# Task\n${task}`);
+            const direction = await consult(`# Visual direction\nThis task changes what the user sees. Before ${coderName} starts, give the visual direction it builds to: ${DIRECTION_ITEMS}. Exact values, no code, about 200 words. Start with the line "Visual direction".\n\n# Task\n${task}`, { tools: READ_TOOLS });
             briefed = direction ? `${task}\n\n# Visual direction from ${plannerName}\nBuild the look to these values; ask ${plannerName} before you depart from them.\n${direction}` : task;
           } catch (error) {
             if (error.code === 'MODEL_RESOURCE') throw error;
@@ -1594,16 +1952,20 @@ export class MultiTeam {
         }
       },
       prompt: advisor
-        ? `# Code planner: advisor\n${plannerName} is your advisor, a stronger model you can consult; there is no plan up front, so you plan your own work. Call mcp__planner__${toolName}:\n- always once, after you have read the task's files and before your first file change: the approach you plan and the risks you see (Model Loom refuses Write and Edit until you have asked);\n- before a substantial change whose approach is not obvious;\n- when the code or an API does not behave as you expected, or a fix failed twice.\n${plannerName} reviews your result automatically before your report reaches the lead, so do not ask it to check finished work.\nModel Loom sends your recent notes, tool calls and results with the question, so ask briefly: what you are deciding, the options and which one you lean to. ${look ? `Small things (names, another helper) you decide yourself; ${LOOK_RULE(plannerName)}` : 'Small things (names, styling, another helper) you decide yourself.'} At most ${QUESTIONS_PER_TASK} questions per task. In your report, list the questions you asked, or write "Questions to ${plannerName}: none".`
+        ? `# Code planner: advisor\nThere is no plan up front, so you plan your own work. ${ADVISOR_USE(plannerName, `mcp__planner__${toolName}`)}\nModel Loom refuses Write and Edit until your first call, and asks for one more call before your report when you changed files: a completion check. Run every adversarial input it gives against the reference or the spec and fix each mismatch; when it answers "Status: not done", Model Loom sends you back once more. ${look ? `Small things (names, another helper) you decide yourself; ${LOOK_RULE(plannerName)}` : 'Small things (names, styling, another helper) you decide yourself.'} At most ${limit} calls per task. In your report, list the questions you asked, or write "Questions to ${plannerName}: none".`
         : modeling
         ? `# 3D model planner\n${plannerName} plans the model before you build it. Call mcp__planner__${toolName} when proportions or topology fail, tools or budgets differ from the plan, you are choosing a construction or material approach, or a fix failed twice. Include the affected asset, current result, constraints, alternatives and your proposed next step. At most ${QUESTIONS_PER_TASK} questions per task. Report questions asked or "Questions to ${plannerName}: none".`
         : `# Code planner\n${plannerName} plans how the code is built; consult only for a consequential architectural decision the supplied plan cannot resolve. Do not consult for another file, helper, test, naming${look ? '' : ' or styling'} within the approved stage. After repeated failures, inspect the measurements and reconsider the approach; consult for a consequential decision without automatically ending the task. Call mcp__planner__ask_code_planner when:\n- the plan conflicts with the actual API or code and affects correctness;\n- two architectural approaches have materially different constraints or risks.\n${look ? `- you would depart from the Visual direction in your brief.\n` : ''}Ask one self-contained question: the file, the function, the options you see and which one you lean to. At most ${QUESTIONS_PER_TASK} questions per task; ${look ? `names and other small things you decide yourself; ${LOOK_RULE(plannerName)}` : 'names, styling and other small things you decide yourself.'} In your report, list the questions you asked, or write "Questions to ${plannerName}: none".`,
-      tools: [tool(toolName, `Ask ${plannerName}, the team's ${label} advisor, how to build a part of this task: when the plan does not fit the code, two approaches compete, or a fix failed twice. Model Loom sends it your recent tool calls and their results with the question, so do not paste code or output it already shows. Up to ${QUESTIONS_PER_TASK} questions per task.`,
-          { question: z.string().describe('What you are deciding, the options and which one you lean to; the affected file or asset. Your recent tool calls and results are sent with it.') },
-          async ({ question }) => {
-            if (asked >= QUESTIONS_PER_TASK) return { content: [{ type: 'text', text: `No questions left for this task (${QUESTIONS_PER_TASK}). Decide yourself and name the choice in your report.` }], isError: true };
+      advice: advisor,
+      consults: () => consults.map((entry) => ({ ...entry, planner: plannerName })),
+      tools: [tool(toolName, advisor ? `Consult ${plannerName}, your advisor (a stronger model): before substantive work, when stuck, when changing approach, and when you believe the task is complete. Your whole transcript (the task, every tool call and result) is forwarded automatically; the question is optional. Up to ${limit} calls per task.` : `Ask ${plannerName}, the team's ${label} advisor, how to build a part of this task: when the plan does not fit the code, two approaches compete, or a fix failed twice. Model Loom sends it your recent tool calls and their results with the question, so do not paste code or output it already shows. Up to ${limit} questions per task.`,
+          { question: advisor ? z.string().optional().describe('Optional: what you are deciding, or the conflict to settle. Your transcript is forwarded with it.') : z.string().describe('What you are deciding, the options and which one you lean to; the affected file or asset. Your recent tool calls and results are sent with it.') },
+          async ({ question = '' }) => {
+            if (asked >= limit) return { content: [{ type: 'text', text: `No questions left for this task (${limit}). Decide yourself and name the choice in your report.` }], isError: true };
             asked++;
             consulted = true;
+            const wasChanged = changed;
+            changed = false;
             const context = !ref.session ? `# The task ${advisor ? `${coderName} works on` : 'you plan for'}\n${briefed}\n\n` : '';
             const previousSent = sent;
             const activity = trail.since(sent);
@@ -1611,9 +1973,25 @@ export class MultiTeam {
             sent = trail.count;
             const log = activity.text
               ? `# What ${coderName} did since ${since} (its notes, tool calls and results, oldest first${activity.dropped ? '; earlier ones left out' : ''})\nLong notes, calls and results are shortened in this log only; do not treat a shortened entry as something the coder missed.\n${activity.text}\n\n` : '';
+            const at = this.tasks.now();
+            const checking = advisor && checkPending;
+            checkPending = false;
             try {
-              return { content: [{ type: 'text', text: await consult(`${context}${log}# Question from ${coderName}\n${question}${advisor ? '' : '\n\nAnswer from this log and what you already read; read a file only when the answer depends on code neither shows.'}`) || '(no answer)' }] };
+              const asks = checking ? `# Completion check\n${coderName} believes the task is complete.${question.trim() ? `\n${question}` : ''}\n${COMPLETION_CHECK}` : question.trim() ? `# Question from ${coderName}\n${question}` : `# ${coderName} asks for your advice (no question: advise on where it stands now)`;
+              const text = `${context}${log}${asks}${advisor ? '' : '\n\nAnswer from this log and what you already read; read a file only when the answer depends on code neither shows.'}`;
+              const answer = await consult(text) || '(no answer)';
+              const timing = { secs: Math.round((this.tasks.now() - at) / 1000), sent: text.length, check: checking };
+              if (checking) {
+                open = !/^\W*Status:\s*done\b/im.test(answer);
+                checked = true;
+                edited = false;
+                stampAt = stamp();
+              }
+              consults.push({ at, question: question.trim() || '(advice, no question)', answer, ...timing });
+              return { content: [{ type: 'text', text: answer }] };
             } catch (error) {
+              consults.push({ at, question: question.trim() || '(advice, no question)', error: error.message });
+              changed = wasChanged;
               sent = Math.min(sent, previousSent);
               if (refunds < 2) {
                 refunds++;
@@ -1625,21 +2003,64 @@ export class MultiTeam {
     };
   }
 
+  // The Advisor for a member that is not the coder it already advises: any role, any task. One advisor session per
+  // task, a few questions, the member's recent activity sent with each one (as for the coder).
+  adviceFor(member, task, job) {
+    const advisor = advisorOf(this.multi);
+    if (!advisor || advisor === member) return null;
+    const name = this.nameOf(advisor.provider);
+    const asker = this.nameOf(member.provider);
+    const ref = { session: null };
+    const trail = activityTrail(ADVISOR_TRAIL_CHARS, ADVISOR_TRAIL_SCALE);
+    let sent = 0;
+    let asked = 0;
+    let briefed = task;
+    return {
+      observe: (message) => trail.observe(message),
+      gate: null,
+      finish: null,
+      brief: async (currentTask = task) => (briefed = currentTask),
+      prompt: `# Advisor\n${ADVISOR_USE(name, 'mcp__planner__ask_advisor')}\nAt most ${ADVISOR_QUESTIONS} calls per task.`,
+      tools: [tool('ask_advisor', `Consult ${name}, the team's Advisor (a stronger model): before substantive work, when stuck, when changing approach, and when you believe the task is complete. Your whole transcript (the task, every tool call and result) is forwarded automatically; the question is optional. Up to ${ADVISOR_QUESTIONS} calls per task.`,
+        { question: z.string().optional().describe('Optional: what you are deciding, or the conflict to settle. Your transcript is forwarded with it.') },
+        async ({ question = '' }) => {
+          if (asked >= ADVISOR_QUESTIONS) return { content: [{ type: 'text', text: `No questions left for this task (${ADVISOR_QUESTIONS}). Decide yourself and name the choice in your report.` }], isError: true };
+          asked++;
+          const context = !ref.session ? `# The task ${asker} works on\n${briefed}\n\n` : '';
+          const previousSent = sent;
+          const activity = trail.since(sent);
+          sent = trail.count;
+          const log = activity.text ? `# What ${asker} did${previousSent ? ' since its last question' : ''} (its notes, tool calls and results, oldest first${activity.dropped ? '; earlier ones left out' : ''})\nLong entries are shortened in this log only.\n${activity.text}\n\n` : '';
+          try {
+            const asks = question.trim() ? `# Question from ${asker}\n${question}` : `# ${asker} asks for your advice (no question: advise on where it stands now)`;
+            return { content: [{ type: 'text', text: await this.consult(advisor, member, `${context}${log}${asks}`, ref, 'advice', job) || '(no answer)' }] };
+          } catch (error) {
+            sent = previousSent;
+            asked--;
+            return { content: [{ type: 'text', text: `${name} could not answer: ${error.message}. Decide yourself.` }], isError: true };
+          }
+        })],
+    };
+  }
+
   // One turn of the Code planner AI: read-only tools, no skills or plugins. ref.session keeps the
   // plan and the code it read for the coder's questions in the same task.
   async consult(planner, coder, text, ref, domain = 'code', job, options = {}) {
+    // Its question would queue behind the whole part: the asker decides instead of waiting.
+    if (!options.overlap && this.liveParts().some((part) => part.member === planner)) throw new Error(`${this.nameOf(planner.provider)} is building its part of a split and cannot answer now`);
     const previousWait = job?.waitingFor;
     if (job) this.tasks.activity(job, { waitingFor: 'planner response' }, 'waiting for a planning decision…');
     try {
       return await this.tasks.run(planner.provider, [], child => this.consultWork(planner, coder, text, ref, domain, child, options),
-        { stage: 'planning', signal: job?.controller.signal, parentId: job?.id });
+        { stage: 'planning', signal: options.signal || job?.controller.signal, parentId: job?.id, overlap: Boolean(options.overlap) });
     } finally {
       if (job && job.finishedAt === null && !job.controller.signal.aborted)
         this.tasks.activity(job, { waitingFor: previousWait || 'model response' }, 'planning decision returned');
     }
   }
 
-  async consultWork(planner, coder, text, ref, domain, job, { turns } = {}) {
+  // system and tools replace the planner's prompt and read-only tools (Weave); label is the progress line.
+  async consultWork(planner, coder, text, ref, domain, job, { turns, system, tools: given, label, copy } = {}) {
     // A previous coding task may still be compacting this provider's session.
     await this.fitting.get(planner.provider);
     if (job?.controller.signal.aborted) throw new Error('Task cancelled');
@@ -1657,9 +2078,12 @@ export class MultiTeam {
     const progress = (line) => job ? this.tasks.activity(job, { phase: 'planning', waitingFor: 'model response' }, line)
       : this.session?.emit({ type: 'multi_progress', agent: name, text: line });
     let limitReached = '';
-    // Advisor: its own short system prompt instead of Claude Code's, read-only tools and a few turns.
-    const advisor = domain === 'code' && advisorMode(planner);
-    const maxTurns = turns || (advisor ? ADVISOR_TURNS : PLANNER_TURNS);
+    // Advisor: its own short system prompt instead of Claude Code's. Like Claude's advisor it has no tools and answers in
+    // one turn from the forwarded transcript; a call without a transcript (the lead's question, the visual direction)
+    // passes read-only tools and gets a few turns.
+    const advisor = !system && (domain === 'code' || domain === 'advice') && advisorMode(planner);
+    const allowed = given || (advisor ? [] : READ_TOOLS);
+    const maxTurns = turns || (advisor ? (allowed.length ? ADVISOR_TURNS : 1) : PLANNER_TURNS);
     const readResult = async (prompt, options, keepResultOnThrow = false) => {
       let result;
       try {
@@ -1691,11 +2115,11 @@ export class MultiTeam {
       if (abortController.signal.aborted) throw new Error('Task cancelled');
       return result;
     };
-    progress(advisor ? `advising ${this.nameOf(coder.provider)}…` : ref.session ? `answering ${this.nameOf(coder.provider)}…` : domain === 'model3d' ? 'planning the 3D model…' : 'planning the code…');
+    progress(label || (advisor ? `advising ${this.nameOf(coder.provider)}…` : ref.session ? `answering ${this.nameOf(coder.provider)}…` : domain === 'model3d' ? 'planning the 3D model…' : 'planning the code…'));
     const looks = plannerLooks(planner, this.multi);
     try {
       const options = {
-        cwd: this.cwd,
+        cwd: copy?.dir || this.cwd,
         env: sdkToolEnv({ ...env, MODEL_LOOM_MEMBER: '1', MODEL_LOOM_TEAM: this.teamMark }),
         ...(claudeExecutable ? { pathToClaudeCodeExecutable: claudeExecutable } : {}),
         model: model || undefined,
@@ -1703,23 +2127,35 @@ export class MultiTeam {
         resume: ref.session || undefined,
         settingSources: this.settingSources,
         skills: [],
-        tools: ['Read', 'Glob', 'Grep'],
+        tools: allowed,
         strictMcpConfig: true,
         mcpServers: {},
         maxTurns,
         abortController,
         // No pictures for the planner unless it holds the looking (plannerLooks).
-        canUseTool: async (toolName, input) => (!looks && toolName === 'Read' && IMAGE_FILE.test(String(input?.file_path || ''))
+        canUseTool: async (toolName, input, options) => (!looks && toolName === 'Read' && IMAGE_FILE.test(String(input?.file_path || ''))
           ? { behavior: 'deny', message: 'The planner opens no images: judge by the code, the numbers and the log.' }
-          : ['Read', 'Glob', 'Grep'].includes(toolName)
+          // Weave: writes stay in its copy (refusedInCopy); a command is approved like any member's.
+          : toolName === 'Bash' && allowed.includes('Bash') && this.session?.permissionMode !== 'bypassPermissions' && !(copy && copyGit(String(input?.command || '')))
+          ? this.session.askPermission(toolName, input, options, name)
+          : allowed.includes(toolName)
           ? { behavior: 'allow', updatedInput: input }
-          : { behavior: 'deny', message: advisor ? 'The advisor only reads files.' : 'The planner only reads relevant project files.' }),
+          : { behavior: 'deny', message: system ? `Only ${allowed.join(', ')} here.` : advisor ? (allowed.length ? 'The advisor only reads files.' : 'The advisor has no tools: answer from the transcript.') : 'The planner only reads relevant project files.' }),
         // canUseTool is skipped for reads and under Allow everything; PreToolUse is not.
-        hooks: { PreToolUse: [{ hooks: [async ({ tool_name: tool, tool_input: input = {} }) => (!looks && tool === 'Read' && IMAGE_FILE.test(String(input.file_path || ''))
+        hooks: { PreToolUse: [{ hooks: [async ({ tool_name: tool, tool_input: input = {} }) => {
+          // A file it cannot take is refused or missing below.
+          if (copy && ['Read', 'Edit', 'Write'].includes(tool)) await takeFile(copy, input.file_path).catch(() => {});
+          if (copy && tool === 'Bash') await takeModules(copy, String(input.command || ''));
+          const refused = copy && refusedInCopy(copy, { tool_name: tool, tool_input: input });
+          if (refused) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refused } };
+          // Shown while it works beside the lead.
+          if (copy) progress(`${label || 'working…'} ${tool} ${path.basename(String(input.file_path || input.path || '')) || String(input.command || input.pattern || '').slice(0, 60)}`.trim());
+          return !looks && tool === 'Read' && IMAGE_FILE.test(String(input.file_path || ''))
           ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'The planner opens no images: judge by the code, the numbers and the log.' } }
-          : {})] }] },
-        systemPrompt: advisor ? advisorPrompt(this.multi, planner, coder, this.nameOf)
-          : { type: 'preset', preset: 'claude_code', append: plannerPrompt(this.multi, planner, coder, this.nameOf, domain, this.windowOf(coder.provider)) },
+          : {};
+        }] }] },
+        systemPrompt: system || (advisor ? advisorPrompt(this.multi, planner, coder, this.nameOf)
+          : { type: 'preset', preset: 'claude_code', append: plannerPrompt(this.multi, planner, coder, this.nameOf, domain, this.windowOf(coder.provider)) }),
       };
       let result = await readResult(text, options, true);
       const atTurnLimit = result?.subtype === 'error_max_turns';
@@ -1761,9 +2197,17 @@ export class MultiTeam {
   }
 
   abort() {
+    for (const weave of this.weaves.values()) weave.compared = weave.stopped = true;   // stopped: nothing left to compare (weaveNote)
     this.tasks.abort();
     for (const controller of this.running) controller.abort();
     this.stopProcesses?.(this.teamMark);
+  }
+
+  // The chat closed: nobody joins from the copies any more.
+  close() {
+    this.abort();
+    this.closed = true;
+    for (const weave of this.weaves.values()) for (const seat of weave.seats) if (seat.copy) removeCopy(seat.copy);
   }
 }
 
