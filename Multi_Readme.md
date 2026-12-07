@@ -208,7 +208,9 @@ generation, UI/UX designer чи Tester & debugger, або якщо в коман
 - **Картинкова модель на своєму сервері** (у Settings → AI задано Base URL, наприклад Unsloth Studio
   з `unsloth/Qwen-Image-2.1-Turbo-GGUF`). Чат така модель вести не може, тож лід викликає для неї
   інструмент `mcp__images__generate_image`, а не `delegate`. Інструмент шле `POST {Base URL}/v1/images/generations`
-  (OpenAI images API) з ключем цього AI, зберігає PNG у проєкті (наприклад `assets/img/hero.png`) і
+  (OpenAI images API) з ключем цього AI. Сервер ComfyUI (Base URL `http://<host>:8188`, модель: ім'я файлу
+  моделі на сервері) визначається сам, і інструмент шле йому workflow через власний API (`POST /prompt`):
+  підтримані checkpoint-моделі та FLUX.2/FLUX.3, `edit_image` з ComfyUI поки не працює. Інструмент зберігає PNG у проєкті (наприклад `assets/img/hero.png`) і
   повертає шляхи й розміри. Лід вставляє в код саме ці шляхи. Готові зображення видно в чаті під
   рядком інструмента. Якщо в учасника, крім Image generator, є інші ролі, він отримує й `delegate`.
 - **Чат-модель** (Claude, Qwen-Coder…): працює через `delegate` як звичайний учасник і за замовчуванням

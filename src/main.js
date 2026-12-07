@@ -1805,9 +1805,22 @@ ipcMain.handle('files:list', (_event, { root, relative }) => {
   }
 });
 ipcMain.handle('files:search', (_event, { root, query }) => searchCode(root, query).catch(() => []));
+// An image too big to send whole (a 2048x2048 PNG is 8-10 MB) is shown as a JPEG of at most 2048 px a side;
+// scaled: true tells the page the data is not the file itself (Save copies the file).
+const PREVIEW_IMAGE = /\.(png|jpe?g|webp|gif)$/i;
+function scaledImagePreview(full) {
+  if (!PREVIEW_IMAGE.test(full)) return null;
+  let image = nativeImage.createFromPath(full);
+  if (image.isEmpty()) return null;
+  const { width, height } = image.getSize();
+  const side = Math.max(width, height);
+  if (side > 2048) image = image.resize(width >= height ? { width: 2048, quality: 'good' } : { height: 2048, quality: 'good' });
+  return { kind: 'image', mediaType: 'image/jpeg', data: image.toJPEG(90).toString('base64'), scaled: true };
+}
 ipcMain.handle('files:preview', (_event, { root, relative }) => {
   try {
-    return readPreview(root, relative);
+    const preview = readPreview(root, relative);
+    return preview.kind === 'too-big' ? scaledImagePreview(resolveInside(root, relative)) || preview : preview;
   } catch (error) {
     return { kind: 'error', error: error.message };
   }
@@ -2297,7 +2310,8 @@ function lastMessageTime(store, cwd, sessionId) {
   const cached = messageTimes.get(file);
   if (cached?.size === size) return cached.time;
   let time = null;
-  const fd = fs.openSync(file, 'r');
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch { return null; }   // removed or locked since the stat: one chat, not the list
   try {
     let end = size;
     let carry = Buffer.alloc(0);         // the start of a line cut by the block edge, as bytes
@@ -2341,7 +2355,33 @@ const CHAT_MESSAGE = /"type"\s*:\s*"(user|assistant)"/;
 // Several windows and events ask at once (a chat starts, a name arrives): those share a run (coalesce.js), each
 // listing reads hundreds of chat files.
 ipcMain.handle('history:all', () => listAllChats());
+// Why a chat list came out without Claude's chats: a listing error was swallowed before, and a launch once showed only
+// the GPT (Codex) chats with nothing to say why. Kept in chat-list.log in the app's data folder, the newest 256 KB.
+function logChatList(what, error) {
+  const file = path.join(app.getPath('userData'), 'chat-list.log');
+  try {
+    if ((fs.statSync(file, { throwIfNoEntry: false })?.size || 0) > 256 * 1024) fs.renameSync(file, `${file}.old`);
+    fs.appendFileSync(file, `${new Date().toISOString()} ${what}${error ? `: ${error?.stack || error}` : ''}\n`);
+  } catch { /* no log, the list still shows */ }
+}
+// Claude Code keeps chat files: a list with none of them while they are there is a failed listing, not an empty history.
+function hasClaudeChatFiles() {
+  const root = path.join(app.getPath('home'), '.claude', 'projects');
+  try { return fs.readdirSync(root).some((dir) => { try { return fs.readdirSync(path.join(root, dir)).some((f) => f.endsWith('.jsonl')); } catch { return false; } }); } catch { return false; }
+}
+const listOf = (what, options) => listSessions(options).catch((error) => { logChatList(`listSessions ${what} failed`, error); return []; });
+let emptyListRetries = 0;   // refreshes asked after a list without Claude's chats; back to 0 once one has them
 const listAllChats = coalesce(async () => {
+  const chats = await listAllChatsOnce();
+  if (chats.some((info) => info.store !== 'codex') || !hasClaudeChatFiles()) emptyListRetries = 0;
+  else if (emptyListRetries < 3) {
+    emptyListRetries += 1;
+    logChatList(`no Claude chats listed while chat files exist (retry ${emptyListRetries} of 3)`);
+    setTimeout(() => send('history:changed'), 2000 * emptyListRetries).unref?.();
+  }
+  return chats;
+});
+async function listAllChatsOnce() {
   const own = agentEnv().CLAUDE_CONFIG_DIR || '';
   const stores = own ? [own, ''] : [''];
   const seen = new Set();
@@ -2363,12 +2403,16 @@ const listAllChats = coalesce(async () => {
   };
   // Every project's latest chats are read first: the SDK reads the start and end of each chat file it lists, and a
   // recent folder whose chats this already holds is not read again (coveredFolder).
-  const latest = await withConfigDir(() => listSessions({ limit: 400 }).catch(() => []), '');
+  let latest = await withConfigDir(() => listOf('latest', { limit: 400 }), '');
+  if (!latest.length && hasClaudeChatFiles()) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    latest = await withConfigDir(() => listOf('latest (retry)', { limit: 400 }), '');
+  }
   for (const store of stores) {
     await withConfigDir(async () => {
       for (const folder of settings.recentFolders || []) {
         const covered = store === '' && coveredFolder(folder, latest);
-        for (const info of covered || await listSessions({ dir: folder, limit: 60 }).catch(() => [])) add(store, info, folder);
+        for (const info of covered || await listOf(folder, { dir: folder, limit: 60 })) add(store, info, folder);
       }
     }, store);
   }
@@ -2399,7 +2443,7 @@ const listAllChats = coalesce(async () => {
     if (linked) send('history:changed');
   }, () => { teamBackfill = null; });
   return visibleChats(all, settings.chatContinuations).sort((a, b) => b.lastModified - a.lastModified).slice(0, 500);
-});
+}
 
 // A recent folder's chats as listSessions({ dir, limit: 60 }) gives them, when the list of every project's latest
 // chats already holds them all: its chat files are all there, or its 60 newest. Not for a git repository with

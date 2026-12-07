@@ -1673,6 +1673,7 @@ export class MultiTeam {
           parent_tool_use_id: null, session_id: this.memberSessions.get(member.provider) || '' });
       });
       for await (const message of run) {
+        toolAccess?.observe?.(message);
         if (job && message.type === 'system' && message.subtype === 'api_error') {
           this.tasks.apiError(job, message);
           continue;

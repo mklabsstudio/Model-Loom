@@ -714,6 +714,7 @@ export class AgentSession {
     let carried = { duration: 0, turns: 0 };
     try {
       for await (let message of this.query) {
+        this.toolAccess?.observe?.(message);
         const grew = this.growthGuard.observe(message);
         if (grew && this.growthGuard.stopKind === 'reasoning') void this.#offerUnlimitedThinking();
         else if (grew) {

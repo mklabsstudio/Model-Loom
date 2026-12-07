@@ -20,7 +20,20 @@ const MAX_LOGS = 12;
 const SAMPLES = 40000;       // pixels read per region
 const FLAT = 0.995;          // one colour over this share of the picture: nothing was drawn
 
+// Every call into the page has a limit. Electron's executeJavaScript and capturePage never settle when the page does
+// not answer (a probe promise that never resolves, a script stuck in a loop): one such call held a chat, and its
+// hidden window, for 27 minutes until the user stopped it, and the window kept running after the stop.
+const LIMITS = {
+  step: 10000,               // one short call: the frame counter, one wait_for poll
+  probe: 20000,              // the probe, which may wait for the page (a promise of a few seconds)
+  capture: 10000,            // one capture of the picture
+};
+
+class Stall extends Error {}
+class Stopped extends Error {}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const seconds = (ms) => `${ms / 1000} s`;
 const clampInt = (value, min, max, fallback) => (Number.isFinite(Number(value)) ? Math.min(max, Math.max(min, Math.round(Number(value)))) : fallback);
 
 // What to open: a URL as it is, localhost without a scheme, else a file in the project (its ?query and #hash kept).
@@ -126,26 +139,45 @@ function logEntry(event, level, message, line, source) {
   return { level: name || 'info', text: `${String(d.message).slice(0, 400)}${d.sourceId ? ` (${String(d.sourceId).split('/').pop()}:${d.lineNumber})` : ''}` };
 }
 
-// open(options) → a BrowserWindow: Electron's by default; a test passes its own.
+// open(options) → a BrowserWindow: Electron's by default; a test passes its own. limits: shorter limits for tests.
 export class PageChecker {
   #open;
+  #limits;
 
-  constructor({ open } = {}) {
+  constructor({ open, limits } = {}) {
     this.#open = open || (async (options) => new (await import('electron')).BrowserWindow(options));
+    this.#limits = { ...LIMITS, ...limits };
   }
 
+  // signal: the tool call's AbortSignal; when the call is stopped the window closes at once and check() rejects.
   // → { text, image (base64 PNG or null), saved (absolute path or null), failed }
-  async check({ url, width, height, wait_ms: waitMs, wait_for: waitFor, probe, save, regions = [], motion_frames: motionFramesIn }, cwd) {
+  async check({ url, width, height, wait_ms: waitMs, wait_for: waitFor, probe, save, regions = [], motion_frames: motionFramesIn }, cwd, signal) {
+    const limits = this.#limits;
     const motionFrames = motionFramesIn ? clampInt(motionFramesIn, 3, 60, 0) : 0;
     const target = pageUrl(url, cwd);
     width = clampInt(width, 200, 2560, 1280);
     height = clampInt(height, 200, 2560, 720);
     const wait = clampInt(waitMs, 0, MAX_WAIT_MS, waitFor ? WAIT_FOR_MS : 1000);
+    if (signal?.aborted) throw new Stopped('page_check was stopped');
     const window = await this.#open({ show: false, width, height, useContentSize: true, frame: false, skipTaskbar: true,
       webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, backgroundThrottling: false, partition: `page-check-${Date.now()}-${Math.random()}` } });
+    const close = () => { if (!window.isDestroyed?.()) window.destroy(); };
+    let onAbort;
+    const stopped = new Promise((_, reject) => { onAbort = () => { close(); reject(new Stopped('page_check was stopped')); }; });
+    stopped.catch(() => {});
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    // promise, or a Stall after ms, or Stopped when the call is stopped.
+    const within = (promise, ms, what) => {
+      let timer;
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Stall(`${what} in ${seconds(ms)}`)), ms); });
+      return Promise.race([promise, late, stopped]).finally(() => clearTimeout(timer));
+    };
+    const passStop = (error) => { if (error instanceof Stopped) throw error; };
     const contents = window.webContents;
     const logs = [];
     const problems = [];
+    let stuck = false;   // the page stopped answering: no more scripts are sent to it
     try {
       contents.setFrameRate?.(60);
       contents.setAudioMuted?.(true);
@@ -158,43 +190,61 @@ export class PageChecker {
       });
       contents.on('did-fail-load', (_event, code, description, failedUrl, mainFrame) => { if (mainFrame) problems.push(`The page did not load: ${description} (${code}) ${failedUrl}`); });
       contents.on('render-process-gone', (_event, details) => problems.push(`The page crashed: ${details?.reason || 'unknown reason'}`));
-      let timer;
-      await Promise.race([contents.loadURL(target), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`no load event in ${LOAD_MS / 1000} s`)), LOAD_MS); })])
-        .catch((error) => { if (!problems.length) problems.push(`The page did not load: ${error.message}`); })
-        .finally(() => clearTimeout(timer));
+      await within(contents.loadURL(target), LOAD_MS, 'no load event')
+        .catch((error) => { passStop(error); if (!problems.length) problems.push(`The page did not load: ${error.message}`); });
       const run = (code) => contents.executeJavaScript(code, true);
-      await run('(() => { window.__mlFrames = 0; const tick = () => { window.__mlFrames++; requestAnimationFrame(tick); }; requestAnimationFrame(tick); })()').catch(() => {});
+      // A short call into the page; when it does not answer, the page is marked stuck and the problem is reported once.
+      const ask = (code, what) => within(run(code), limits.step, what).catch((error) => {
+        if (error instanceof Stall) { stuck = true; problems.push(`the page did not answer ${error.message}: a script stuck in a loop, or a page that stopped responding`); }
+        throw error;
+      });
+      await ask('(() => { window.__mlFrames = 0; const tick = () => { window.__mlFrames++; requestAnimationFrame(tick); }; requestAnimationFrame(tick); })()', 'after loading').catch(passStop);
       const started = Date.now();
       let met = null;
-      if (waitFor) {
+      if (waitFor && !stuck) {
         met = false;
         let waitError = '';
-        while (!met && Date.now() - started < wait) {
-          met = await run(`(async () => !!(${waitFor}))()`).catch((error) => { waitError = error.message; return false; });
-          if (!met) await sleep(100);
+        while (!met && !stuck && Date.now() - started < wait) {
+          met = await ask(`(async () => !!(${waitFor}))()`, 'wait_for').catch((error) => { passStop(error); waitError = error.message; return false; });
+          if (!met && !stuck) await within(sleep(100), 1000, 'sleep');
         }
-        if (!met) problems.push(`wait_for was not true after ${wait} ms${waitError ? `: ${waitError}` : ''}`);
-      } else await sleep(wait);
+        if (!met && !stuck) problems.push(`wait_for was not true after ${wait} ms${waitError ? `: ${waitError}` : ''}`);
+      } else if (!stuck) await within(sleep(wait), wait + 1000, 'sleep');
       const elapsed = Math.max(1, Date.now() - started);
-      const frames = await run('window.__mlFrames').catch(() => null);
+      const frames = stuck ? null : await ask('window.__mlFrames', 'for the frame count').catch((error) => { passStop(error); return null; });
       let probed = null;
-      if (probe) {
+      if (probe && stuck) {
+        probed = 'not run: the page stopped answering';
+        problems.push('Probe was not run');
+      } else if (probe) {
+        const logsBefore = logs.length;
         try {
-          probed = await run(`(async () => JSON.stringify(await (${probe})))()`);
+          probed = await within(run(`(async () => JSON.stringify(await (${probe})))()`), limits.probe, 'did not settle');
           if (probed === undefined) {
             probed = 'undefined';
             problems.push('Probe returned no value');
           }
         } catch (error) {
-          probed = `error: ${error.message}`;
-          problems.push('Probe evaluation failed');
+          passStop(error);
+          if (error instanceof Stall) {
+            // The usual cause: the probe's promise resolves in a timer or callback that threw (a field that does
+            // not exist), so resolve() was never called. The error then shows in the console, not in the probe.
+            const thrown = logs.slice(logsBefore).find((entry) => entry.level === 'error');
+            probed = `error: the probe ${error.message}`;
+            problems.push(thrown
+              ? `the probe ${error.message}, and the page threw meanwhile: ${thrown.text}. An error inside a timer or callback of the probe leaves its promise unresolved: check the fields it reads`
+              : `the probe ${error.message}: a promise in it that never resolves, or a page stuck in a loop; return values that are ready, or wait with wait_for`);
+          } else {
+            probed = `error: ${error.message}`;
+            problems.push('Probe evaluation failed');
+          }
         }
         if (probed.length > MAX_PROBE) probed = `${probed.slice(0, MAX_PROBE)}… [${probed.length - MAX_PROBE} more characters: probe fewer values]`;
       }
       let motion = null;
       if (motionFrames >= 3) {
         const frames = [];
-        await new Promise((resolve) => {
+        await within(new Promise((resolve) => {
           const timer = setTimeout(done, 2000 + motionFrames * 100);
           function done() { clearTimeout(timer); contents.off?.('paint', paint); resolve(); }
           function paint(_event, _dirty, picture) {
@@ -205,14 +255,16 @@ export class PageChecker {
           }
           contents.on('paint', paint);
           contents.invalidate?.();
-        });
+        }), 4000 + motionFrames * 100, 'motion').catch(passStop);
         motion = frames.length >= 3 ? blinkStats(frames) : { frames: frames.length, cells: [] };
       }
       const title = contents.getTitle?.() || '';
       let image = null;
       for (let attempt = 0; attempt < 5 && (!image || image.isEmpty()); attempt++) {
-        if (attempt) await sleep(200 * attempt);
-        image = await contents.capturePage().catch(() => null);
+        if (attempt) await within(sleep(200 * attempt), 2000, 'sleep');
+        let late = false;
+        image = await within(contents.capturePage(), limits.capture, 'no picture').catch((error) => { passStop(error); late = error instanceof Stall; return null; });
+        if (late) { problems.push(`the page gave no picture in ${seconds(limits.capture)}`); break; }
       }
       const lines = [`Page: ${contents.getURL?.() || target}${title ? ` — ${title}` : ''}`, `Viewport: ${width}x${height}. Ran ${elapsed} ms${waitFor ? (met ? ', wait_for became true' : ', wait_for NOT true') : ''}.`];
       if (Number.isFinite(frames)) lines.push(`Frames: ${frames} animation frames, ${Math.round((frames * 10000) / elapsed) / 10} per second (a hidden window: compare runs, do not read it as the user's frame rate).`);
@@ -251,7 +303,8 @@ export class PageChecker {
       }
       return { text: lines.join('\n'), image: png ? png.toString('base64') : null, saved, failed: problems.length > 0 || errors.length > 0 };
     } finally {
-      if (!window.isDestroyed?.()) window.destroy();
+      signal?.removeEventListener('abort', onAbort);
+      close();
     }
   }
 
@@ -269,14 +322,14 @@ export class PageChecker {
           height: z.number().int().optional().describe('Viewport height in px, default 720 (mobile: 844)'),
           wait_ms: z.number().int().optional().describe(`How long the page runs before the capture, default 1000, at most ${MAX_WAIT_MS}. With wait_for: the longest wait, default ${WAIT_FOR_MS}`),
           wait_for: z.string().optional().describe('JavaScript expression polled until it is true, then the capture is taken: "window.sim && sim.time > 5", "document.querySelector(\'.loaded\')"'),
-          probe: z.string().optional().describe('JavaScript expression evaluated in the page before the capture; its JSON value is returned: "({ speed: sim.speed, car: window.__carBBox, draws: window.__draws })"'),
+          probe: z.string().optional().describe('JavaScript expression evaluated in the page before the capture; its JSON value is returned: "({ speed: sim.speed, car: window.__carBBox, draws: window.__draws })". A promise is awaited up to ${LIMITS.probe / 1000} s'),
           regions: z.array(z.object({ name: z.string().optional(), x: z.number(), y: z.number(), w: z.number(), h: z.number() })).optional()
             .describe('Rectangles in viewport px to measure: where an object must be visible (take its box from a probe), next to a plain background area to compare with'),
           save: z.string().optional().describe('Where to save the PNG, a path in the project: "tests/shots/desktop-5s.png"'),
           motion_frames: z.number().int().optional().describe('Check motion: this many consecutive frames (3-60, e.g. 30 = half a second) are compared, and areas that blink (shown in one frame, gone in the next: flicker, popping sprites) are reported with their place. One still screenshot cannot show flicker'),
-        }, async (args) => {
+        }, async (args, extra) => {
           try {
-            const result = await this.check(args, cwd);
+            const result = await this.check(args, cwd, extra?.signal);
             return { content: [{ type: 'text', text: result.text }, ...(pictures && result.image ? [{ type: 'image', data: result.image, mimeType: 'image/png' }] : [])],
               ...(result.failed ? { isError: true } : {}) };
           } catch (error) {

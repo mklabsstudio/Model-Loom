@@ -1,7 +1,7 @@
 {
   "name": "model-loom",
   "productName": "Model Loom",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Desktop workspace for AI agents: local and online models in one team, with images, video and audio",
   "license": "MIT",
   "private": true,
@@ -22,7 +22,7 @@
     "test:multi": "node --experimental-test-module-mocks --test tests/multi-leader.test.mjs tests/advisor-anyone.test.mjs tests/weave.test.mjs tests/weave-copy.test.mjs tests/split.test.mjs tests/multi-stop.test.mjs tests/multi-roles.test.mjs tests/visual-direction.test.mjs tests/multi-tasks.test.mjs tests/multi-runtime.test.mjs tests/multi-plan.test.mjs tests/multi-progress.test.mjs tests/multi-control.test.mjs tests/multi-health.test.mjs tests/multi-stream.test.mjs tests/visual-passes.test.mjs tests/interrupted-report.test.mjs tests/probe-hints.test.mjs tests/multi-reliability.test.mjs tests/advisor-probe.test.mjs tests/advisor-gate.test.mjs",
     "test:browser-harness": "node --experimental-test-module-mocks --test tests/browser-verification.test.mjs tests/builtin-browser-verification.test.mjs tests/page-check.test.mjs",
     "test:context": "node --test --test-force-exit tests/context.test.mjs tests/trim-history.test.mjs tests/relay-compact.test.mjs tests/relay-usage.test.mjs",
-    "test:images": "node --experimental-test-module-mocks --test tests/image-tools.test.mjs",
+    "test:images": "node --experimental-test-module-mocks --test tests/image-tools.test.mjs tests/media-tools.test.mjs",
     "test:profiles": "node --experimental-test-module-mocks --test tests/tool-profile.test.mjs",
     "test:files": "node --test tests/file-paths.test.mjs tests/media-context-menu.test.mjs",
     "test:sdk": "node --test tests/sdk-compat.test.mjs",

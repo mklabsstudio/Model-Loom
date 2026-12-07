@@ -933,6 +933,9 @@ dialog {
   box-shadow: var(--shadow);
 }
 dialog::backdrop { background: rgb(0 0 0 / 0.4); }
+/* Windows draws its caption buttons over the top 45px of the page (titleBarOverlay in main.js); a centered modal
+   dialog keeps that strip free at the top and, for symmetry, at the bottom, so the buttons never cover its corner. */
+[data-platform="win32"] dialog:modal { max-height: calc(100vh - 2 * 53px); }
 /* The app's own confirm (askConfirm): a small card in the theme instead of the system's message box. */
 dialog.confirm-dialog { width: min(400px, 90vw); padding: 20px 22px 16px; }
 dialog.confirm-dialog h2 { font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere;
@@ -1222,7 +1225,10 @@ a.md-file-link { color: var(--accent); text-decoration: underline; text-underlin
 .switch.disabled { opacity: 0.35; cursor: default; }
 
 /* chat list */
-.chat-list { flex: 1; overflow-y: auto; margin-top: 6px; }
+/* The scrollbar lives in the sidebar's right padding strip, off the chat capsules: macOS draws it over the
+   content, so the list gets that strip as its own padding; Windows gives it a thin bar on a transparent track. */
+.chat-list { flex: 1; overflow-y: auto; margin-top: 6px; margin-right: -10px; padding-right: 10px; }
+.platform-win .chat-list { padding-right: 0; scrollbar-width: thin; scrollbar-color: rgb(128 128 128 / 0.45) transparent; }
 .chat-list .list { overflow: visible; }
 .chat-empty { color: var(--faint); font-size: 12.5px; padding: 12px 10px; }
 /* Placeholder rows while the saved chats load; they pulse together, so the list reads as one loading block. */

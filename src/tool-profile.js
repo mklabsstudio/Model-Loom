@@ -46,7 +46,10 @@ export class ToolAccess {
         try {
           const fresh = !this.enabled.has(group);
           const text = await this.enable(group);
-          if (fresh) this.refreshPending = true;
+          if (fresh) {
+            this.refreshPending = true;
+            this.pendingNames = [...(this.pendingNames || []), ...this.names[group]];
+          }
           return { content: [{ type: 'text', text: fresh ? 'Additional tools configured. End this response now without further tool calls. Model Loom will continue the same task automatically with the updated schemas.' : text }] };
         }
         catch (error) { return { content: [{ type: 'text', text: error.message }], isError: true }; }
@@ -56,9 +59,21 @@ export class ToolAccess {
 
   attach(query) { this.query = query; }
 
+  // The SDK registers loaded tools at once, so the AI often goes on in the same response and uses them. Then the
+  // task is done or still running, and a "continue" message would only make it answer again (an image shown twice).
+  observe(message) {
+    if (!this.refreshPending || message?.type !== 'assistant' || message.parent_tool_use_id) return;
+    const loaded = (name) => this.pendingNames.some((pattern) => (pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern));
+    if ((message.message?.content || []).some((block) => block.type === 'tool_use' && loaded(block.name))) {
+      this.refreshPending = false;
+      this.pendingNames = [];
+    }
+  }
+
   continuation() {
     if (!this.refreshPending) return null;
     this.refreshPending = false;
+    this.pendingNames = [];
     return '<system-reminder>Additional tools are now loaded with their schemas. Continue the original user task from the current project state. Reuse existing files and completed work.</system-reminder>';
   }
 

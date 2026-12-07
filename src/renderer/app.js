@@ -2696,8 +2696,9 @@
         img.src = `data:${preview.mediaType};base64,${preview.data}`;
         img.title = file;
         img.dataset.path = `${session.cwd}/${file.replace(/^\.\//, '')}`;
+        if (preview.scaled) img.dataset.scaled = '1';
         img.onclick = () => {
-          const item = { kind: 'image', name: file, path: img.dataset.path, mediaType: preview.mediaType, data: preview.data };
+          const item = { kind: 'image', name: file, path: img.dataset.path, mediaType: preview.mediaType, data: preview.data, scaled: preview.scaled };
           showAttachment(item, imageGallery(img, item));
         };
       });
@@ -2772,6 +2773,7 @@
       const figure = el('figure', 'generated-image');
       const img = Object.assign(el('img'), { src: `data:${preview.mediaType};base64,${preview.data}`, alt: file });
       img.dataset.path = item.path;
+      if (preview.scaled) { img.dataset.scaled = '1'; item.scaled = true; }
       figure.onclick = () => showAttachment(item, imageGallery(img, item));
       figure.title = `${file}\nClick to view`;
       figure.append(img, el('figcaption', '', escapeHtml(file)));
@@ -4313,7 +4315,7 @@
     for (const img of scope?.querySelectorAll?.('img') || []) {
       const [, mediaType, data] = /^data:([^;,]+);base64,(.*)$/.exec(img.src) || [];
       if (!data) continue;
-      const item = { kind: 'image', name: img.alt || 'image.png', path: img.dataset.path || undefined, mediaType, data };
+      const item = { kind: 'image', name: img.alt || 'image.png', path: img.dataset.path || undefined, mediaType, data, scaled: Boolean(img.dataset.scaled) };
       images.set(key(item), item);
     }
     images.set(key(selected), selected);
@@ -4343,7 +4345,16 @@
       } },
       ...(image ? [{ label: 'Copy image', run: async () => { await window.desk.clipboard.writeImage(media.src); showToast('Image copied'); } }] : []),
       ...(where ? [{ label: SHOW_IN_FILES, run: () => window.desk.files.reveal(...where) }] : []),
-      ...(image ? [{ label: 'Save a copy…', run: async () => { const r = await window.desk.saveImage(name, data, mediaType); if (r?.ok) showToast(`Saved ${r.path}`); } }] : []),
+      ...(image ? [{ label: 'Save a copy…', run: async () => {
+        // A big project image is shown scaled down (data-scaled): its file is copied whole instead.
+        if ((media.dataset.scaled || viewer?.dataset.scaled) && where) {
+          const r = await window.desk.files.saveCopy(...where);
+          if (r?.path) showToast(`Saved ${r.path}`);
+          if (!r?.error) return;
+        }
+        const r = await window.desk.saveImage(name, data, mediaType);
+        if (r?.ok) showToast(`Saved ${r.path}`);
+      } }] : []),
     ]);
   });
 
@@ -4640,6 +4651,7 @@
     $('viewer-reveal').onclick = () => where && window.desk.files.reveal(...where);
     const body = $('viewer-body');
     body.dataset.path = item.path || '';
+    body.dataset.scaled = item.scaled ? '1' : '';
     body.scrollTop = 0;
     body.scrollLeft = 0;
     body.className = `viewer-body ${item.kind}`;
@@ -6837,8 +6849,10 @@
   // The Windows caption buttons are drawn by the system, outside the page, so a modal dialog's backdrop
   // (dialog::backdrop in style.css, 40% black) does not cover them; they get the same shade here.
   const BACKDROP_ALPHA = 0.4;
-  const shade = (hex) => /^#[\da-f]{6}$/i.test(hex)
-    ? `#${[1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - BACKDROP_ALPHA)).toString(16).padStart(2, '0')).join('')}`
+  // Every open modal dialog draws its own backdrop, so a dialog opened over another (Settings → Multi AI)
+  // darkens the page twice; the caption buttons get the same number of layers.
+  const shade = (hex, layers) => /^#[\da-f]{6}$/i.test(hex)
+    ? `#${[1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - BACKDROP_ALPHA) ** layers).toString(16).padStart(2, '0')).join('')}`
     : hex;
   let chromeKey = '';
   function updateWindowChrome() {
@@ -6846,7 +6860,8 @@
     const styles = getComputedStyle(document.documentElement);
     let color = styles.getPropertyValue('--bg').trim();
     let symbolColor = styles.getPropertyValue('--text').trim();
-    if (document.querySelector('dialog:modal')) { color = shade(color); symbolColor = shade(symbolColor); }
+    const layers = document.querySelectorAll('dialog:modal').length;
+    if (layers) { color = shade(color, layers); symbolColor = shade(symbolColor, layers); }
     const key = `${color} ${symbolColor}`;
     if (key === chromeKey) return;
     chromeKey = key;

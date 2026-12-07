@@ -34,8 +34,11 @@ Model Loom is an independent project, not made or endorsed by Anthropic or OpenA
   whole chat. See [Multi_Readme.md](Multi_Readme.md).
 - **Images, video and audio in the chat.** Generate and edit images (edit, inpaint, outpaint, upscale), make
   video clips, speech and cloned voices, transcripts and subtitles, music and sound effects with the models on
-  your servers, in a Multi AI chat (a chat with one AI does not get these tools; a ChatGPT chat still draws with
-  ChatGPT's own image generation). The files are saved in the project and shown in the chat.
+  your servers (images also from ComfyUI with a checkpoint or FLUX.2/FLUX.3 model), in a Multi AI chat (a chat with one AI does not get these tools; a ChatGPT chat still draws with
+  ChatGPT's own image generation). The files are saved in the project and shown in the chat. Each image
+  generation is logged in the project's `.model-loom/images.jsonl` (prompt, seed, model, files), so later images
+  can avoid repeating earlier ones; `generate_image` also takes `seed`, `negative` (models with a negative
+  prompt) and `quality` (GPT-Image).
 - **A workspace around the agent.** Chats per project folder; another git branch runs in its own worktree;
   a side panel with a terminal, the uncommitted diff, a browser the agent can drive, and the files it wrote.
   Messages sent while the agent works reach it at its next step. Chats keep running in the tray.
@@ -113,7 +116,7 @@ rm -rf "/Applications/Model Loom.app" && cp -R "dist/mac-arm64/Model Loom.app" /
 
 ```sh
 npm start           # run from source
-npm run dist:win    # → dist/Model-Loom-Setup-0.3.2.exe (NSIS installer) and dist/win-unpacked
+npm run dist:win    # → dist/Model-Loom-Setup-0.3.3.exe (NSIS installer) and dist/win-unpacked
 ```
 
 `dist:win` skips electron-builder's native rebuild (`-c.npmRebuild=false`): node-pty ships N-API prebuilds for

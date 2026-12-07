@@ -26,22 +26,65 @@ description: Generate raster images (PNG) with the image model from Settings →
 # Image Generation
 
 Images come from the \`mcp__images__generate_image\` tool: it sends the prompt to the image model's server
-(OpenAI images API, \`/v1/images/generations\`), saves the PNG in the project folder and returns its path.
+(OpenAI images API \`/v1/images/generations\`, or ComfyUI's own API), saves the PNG in the project folder and returns its path.
 If the tool is deferred, load it with ToolSearch first. If there is no such tool, tell the user to add the
-image server (for example Unsloth Studio with Qwen-Image) in Settings → AI with its Base URL, API key and model.
+image server (for example Unsloth Studio with Qwen-Image, or ComfyUI) in Settings → AI with its Base URL, API key and model.
 
 ## Steps
 
-1. One call per image. Write a complete visual prompt, in English for the best results: subject, composition,
-   style, colors, lighting, mood. Say what must not appear (e.g. "no text") inside the prompt.
-2. \`path\`: a file in the project. Use the project's existing images folder if it has one, otherwise
+1. One call per image. If the project has \`.model-loom/images.jsonl\` (the tool logs every generation there:
+   prompt, seed, files, newest last), read its last 30 lines first - see "Not repeating".
+2. Write the prompt in English as in "Writing the prompt".
+3. \`path\`: a file in the project. Use the project's existing images folder if it has one, otherwise
    \`assets/img/<short-kebab-name>.png\`. Never a path outside the project.
-3. \`size\`: width x height in px, multiples of 16, by purpose: square or avatar 1024x1024, hero or banner
+4. \`size\`: width x height in px, multiples of 16, by purpose: square or avatar 1024x1024, hero or banner
    1344x768 (or 1536x640), portrait 768x1344, icon 512x512. Omit for 1024x1024.
-4. Independent images can be generated in parallel (several calls in one message).
-5. A successful result means the image is saved. Reuse its returned path and continue the next step;
+5. Independent images can be generated in parallel (several calls in one message).
+6. A successful result means the image is saved. Reuse its returned path and continue the next step;
    never generate it again because a code write, delegation or tool discovery failed. If a code member
-   owns HTML/CSS integration, delegate it with the existing path. To inspect an image, read/view the file.
+   owns HTML/CSS integration, delegate it with the existing path. Then check it as in "Checking the result".
+
+## Writing the prompt
+
+- Sentences, not a keyword list, in this order: subject and action, place, composition and camera, light,
+  palette, medium. Concrete materials and things ("navy tweed coat", "worn brass") instead of general words.
+- Choose every axis yourself instead of leaving the model's default: composition (shot size, angle, lens,
+  where the subject sits - off-centre unless symmetry is the point), light (overcast, harsh noon, fluorescent,
+  screen glow, candle, low winter sun…), palette (2-4 named colours; hex for brand colours), medium (photo on a
+  named film or camera, gouache, risograph, linocut, ink wash, clay 3D, isometric vector, paper collage…),
+  era and place, texture, mood.
+- Defaults that make a picture look generated - use one only when it is chosen for a reason: golden-hour
+  backlight, a dead-centre symmetric subject, background blur with no reason, teal-orange or purple-neon
+  grading, poreless skin and generic pretty faces, the same fine detail everywhere, and quality words
+  ("8k", "masterpiece", "ultra detailed", "cinematic"). Photos of people: an age, distinct features, real skin
+  texture, everyday detail, no retouching.
+- What must not appear: describe the wanted alternative ("an empty street", "a plain wall behind").
+  \`negative\` works only on models with a negative prompt (ComfyUI checkpoint models such as SDXL); FLUX and
+  Qwen-Image ignore it, and the result says when it was not used.
+- Words in the image: the exact text in quotes, where it goes and its lettering, and "no other text".
+- By model: GPT-Image - labelled parts Scene / Subject / Details / Constraints, \`quality: "high"\` for heroes,
+  covers and small text; Qwen-Image - a long, detailed description; FLUX - subject first, style last.
+
+## Not repeating
+
+Both the image model and you drift to the most typical picture, and on FLUX, Qwen-Image and turbo models a new
+seed alone changes little. Variety comes from the prompt:
+1. Think of 4-5 different readings of the request (another idea, composition or medium) and how typical each
+   is. Unless the user described the look, use a less typical one that still serves the purpose.
+2. Compare with the log: use a medium, palette, light and composition that its recent prompts do not have. A
+   set made for one place (icons, the illustrations of one page) keeps one style on purpose - vary only the
+   subject and composition there.
+3. With a shell, choose between equally good options by a real random draw
+   (\`node -e "console.log(Math.floor(Math.random() * 5))"\`): a choice you make "at random" repeats.
+4. \`seed\`: omit it, a new random one is used and returned. Pass a returned seed only to redo that image
+   with a small change of the prompt.
+
+## Checking the result
+
+Open the saved image and check: everything the prompt requires is there; written words are spelled right;
+hands, faces and object shapes are whole; no artefacts or watermark; none of the defaults above slipped in; it
+does not repeat an earlier image of the project. On a failure, fix it once with \`edit_image\` (or one new
+generation with a changed prompt), then report what is still wrong instead of generating again.
 
 ## Variants and the user's choice
 
@@ -50,11 +93,12 @@ user asks for options or variants. Do not create extra images to confirm a succe
 
 Every round is exactly 3 variants - the first one and every Regenerate after it; never 2, never 4.
 
-1. One call with \`n: 3\` and the final file name as \`path\`: the files come back as \`name-1.png\`,
-   \`name-2.png\`, \`name-3.png\` and the user sees them in the chat. For variants that should differ in style or
-   composition rather than in details, make three calls with \`n: 1\` and a different prompt each
-   (\`name-1.png\` … \`name-3.png\`). A later round gets its own name so the earlier files stay: \`name-b\`, then
-   \`name-c\` (\`name-b-1.png\` … \`name-b-3.png\`).
+1. Three calls with \`n: 1\`, each with its own prompt - three readings from "Not repeating" that differ in at
+   least three of composition, light, palette and medium - saved as \`name-1.png\`, \`name-2.png\`, \`name-3.png\`;
+   the user sees them in the chat. With several image models (the \`ai\` choices), a different model per
+   variant adds variety too. Only for small differences of one picture: one call with \`n: 3\` and \`path\`
+   \`name.png\` (the files come back as \`name-1.png\` … \`name-3.png\`). A later round gets its own name so the
+   earlier files stay: \`name-b\`, then \`name-c\` (\`name-b-1.png\` … \`name-b-3.png\`).
 2. Ask with AskUserQuestion, one question, header "Variant", exactly these four options:
    - "Variant 1", "Variant 2", "Variant 3": description = its path and one line on how it differs;
    - "Regenerate": "Make 3 new variants; say in the comment what to change".
@@ -125,8 +169,8 @@ example Unsloth Studio with MiniMax-H3, LTX-2 or Wan 2.2) in Settings → AI wit
 ## Steps
 
 1. One call per clip; make one, show it, and only then the next unless the user asked for several.
-2. Prompt, in English for the best results: subject, action over time, camera (static, slow push-in, pan),
-   style, lighting, and the sound or speech if the model makes audio. One shot per clip.
+2. Prompt, in English, written as a short timeline (details in "Writing the prompt"). One shot per clip
+   unless the user asked for cuts.
 3. \`path\`: \`assets/video/<short-kebab-name>.mp4\` or the project's video folder. \`seconds\`: 5 by default,
    3–10 (the model rounds it).
 4. \`size\`: omit it for the fast default 960x544. Pass \`1344x768\` only when the user asks for HD, high quality
@@ -134,6 +178,34 @@ example Unsloth Studio with MiniMax-H3, LTX-2 or Wan 2.2) in Settings → AI wit
 5. Image to video: \`first_frame\` = an image of the project (generate it first with generate_image if needed).
 6. In a page: \`<video src="assets/video/intro.mp4" autoplay muted loop playsinline></video>\` for a background,
    \`controls\` for content. In the answer, \`![intro](assets/video/intro.mp4)\` shows a player.
+
+## Writing the prompt
+
+A clip is a few seconds: every instruction competes for that time. Write it in this order:
+1. The opening frame: subject (specific - age, clothing, material), place, light, style or film look.
+2. What happens, in order, with present-tense verbs - one or two actions for 5 s. For 8 s or more, time it:
+   "[0-3 s] … [3-6 s] …". Animate only what can move; name speed ("slowly", "suddenly").
+3. Camera as movement + range + speed: "static locked-off", "slow push-in from medium to close-up",
+   "handheld follow at walking pace", "orbit 90° left". One camera move per shot.
+4. Sound, when the model makes audio, as its own layer: ambience, effects tied to actions ("a door slam as it
+   closes"), music (instrument, tempo, when it enters), speech as \`The man says: "…"\` with short lines.
+5. What to keep out, in the prompt or in \`negative\` (models that take it): "no on-screen text, subtitles or
+   watermarks; no morphing, flicker or extra limbs". Never ask the video model for text you need to read -
+   add titles in the page or editor instead.
+
+Image to video: describe only the motion and the camera; the image already gives the look. Do not describe a
+different scene from the image - the clip fights it.
+
+Variety and repeats: the same prompt with a new \`seed\` is a variation; for really different clips change the
+shot (scale, camera move, time of day, light). Keep the \`seed\` of a clip the user liked and change one thing at
+a time (camera, then light, then sound), so they can see what each change did.
+
+## Checking the result
+
+The tool saves the file; it does not check it. If a frame tool or ffmpeg is available, look at a frame from the
+start, middle and end (\`ffmpeg -ss 2 -i clip.mp4 -frames:v 1 f.png\`) and Read them: wrong subject, morphing,
+garbled text or a frozen clip is a failed take: say what is wrong, and since each take costs minutes, make
+another one with the fixed prompt only when the user asked for a finished result without stops; else offer it.
 `,
   'audio': `---
 name: audio
@@ -168,6 +240,37 @@ whose model or server says so) and save the results in the project. Load deferre
 - Voices, cloning, music and editing need Unsloth Studio with an audio model loaded (e.g. Kokoro or VibeVoice for
   speech, ACE-Step for music, Whisper for recognition). When the server refuses, say so with its reason.
 - In the answer, \`![greeting](assets/audio/greeting.mp3)\` shows a player.
+
+## Speech text
+
+Write the \`text\` for the ear, exactly as it should sound:
+- Numbers, dates, money, units, abbreviations and symbols in words, in the text's language ("2026" → "twenty
+  twenty-six", "5 km" → "five kilometres", "%" → "percent"); a rare acronym letter by letter ("E-T-A").
+- No markdown, emoji, bullets, links or code: they are read aloud or break the voice. Lists become sentences.
+- Punctuation is the pacing: a period is a pause, a comma a short one, "…" a hesitation; a blank line is a longer
+  pause (paragraph). Short sentences for urgency, longer for calm.
+- Tone goes in \`instructions\` ("warm, unhurried, smiling"), not into the text; keep it consistent with the words.
+- Long text: about 500 words per call at most; split at paragraph ends into \`name-1\`, \`name-2\` … with the
+  same voice, and keep the \`seed\` the same when the model takes one so the parts sound alike.
+- Names and terms the model may misread: write them as they sound (e.g. "nginx" → "engine-x").
+
+## Music prompt
+
+For \`audio_workflow\` music (ACE-Step and similar):
+- \`instructions\` = the caption: genre and era, mood, the lead instruments, vocal type (e.g. "breathy female
+  alto"), texture words (warm, crisp, airy, punchy), production ("lo-fi tape", "big room"). Specific beats vague:
+  never just "a sad song". Keep the styles compatible; for a change, describe it as a sequence ("sparse piano
+  intro, then full band").
+- Tempo, key and metre go in \`options\` ({bpm: 96, keyscale: "A minor", timesignature: "4/4"}), not in the
+  caption, and must match it (no "slow ballad" at bpm 160). Stable: bpm 60–180, common keys, 4/4, 3/4, 6/8.
+- \`lyrics\` with section tags on their own lines: [Intro], [Verse], [Pre-Chorus], [Chorus], [Bridge], [Outro];
+  one short modifier at most ("[Chorus - anthemic]"). 6-10 syllables per line, similar counts in matching lines,
+  one central image per song, no stacked adjectives. Instrumental: \`instrumental: true\` or [Instrumental].
+- \`duration_s\`: 30–60 s for a jingle or loop, 120–240 s for a song; longer songs repeat or lose structure.
+- Sound effect (mode sfx): the source, the action and the space ("heavy wooden door slams in a stone hall,
+  short echo"), 1–5 s.
+- Variants differ in arrangement, tempo or mood, not only in seed. Keep the \`seed\` of a take the user liked
+  when changing one thing about it.
 
 ## Variants and the user's choice
 

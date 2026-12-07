@@ -67,15 +67,20 @@ function fileBlob(cwd, file, types) {
 export const VIDEO_SIZE = '960x544';
 export const VIDEO_HD = '1344x768';
 
-export async function generateVideo({ baseUrl, apiKey, model, prompt, file, seconds, size, firstFrame, cwd, signal, onProgress, limits }) {
+// seed and negative (negative_prompt) are Unsloth Studio's own fields: a server that refuses them (400/422) gets the
+// request again without them, and `unused` names them.
+export async function generateVideo({ baseUrl, apiKey, model, prompt, file, seconds, size, firstFrame, seed, negative, cwd, signal, onProgress, limits }) {
   // Checking on the job is a request too: under a requests-per-minute limit it asks at most a third as often.
   const pollMs = Math.max(3000, limits?.requestsPerMinute ? Math.ceil((3 * 60_000) / limits.requestsPerMinute) : 0);
+  let extra = { ...(seed != null ? { seed: String(seed) } : {}), ...(negative ? { negative_prompt: negative } : {}) };
+  const unused = [];
   const create = (withSize) => {
     const form = new FormData();
     form.append('prompt', prompt);
     if (model) form.append('model', model);
     if (seconds) form.append('seconds', String(seconds));
     if (withSize) form.append('size', withSize);
+    for (const [name, value] of Object.entries(extra)) form.append(name, value);
     if (firstFrame) {
       const image = fileBlob(cwd, firstFrame, IMAGE_TYPES);
       form.append('input_reference', image.blob, image.name);
@@ -83,6 +88,14 @@ export async function generateVideo({ baseUrl, apiKey, model, prompt, file, seco
     return fetch(`${root(baseUrl)}/v1/videos`, { method: 'POST', headers: auth(apiKey), body: form, signal });
   };
   let response = await create(size || VIDEO_SIZE);
+  if ([400, 422].includes(response.status) && Object.keys(extra).length) {
+    const refused = await failure(response);
+    const named = Object.keys(extra).filter((name) => refused.message.includes(name));
+    if (!named.length && !/extra|unknown|unexpected|not permitted|additional/i.test(refused.message)) throw refused;
+    for (const name of named.length ? named : Object.keys(extra)) { unused.push(name === 'negative_prompt' ? 'negative' : name); delete extra[name]; }
+    extra = { ...extra };
+    response = await create(size || VIDEO_SIZE);
+  }
   if (!size && response.status === 400) {
     const refused = await failure(response);
     if (!/size|width|height|resolution/i.test(refused.message)) throw refused;
@@ -103,14 +116,16 @@ export async function generateVideo({ baseUrl, apiKey, model, prompt, file, seco
   response = await fetch(`${root(baseUrl)}/v1/videos/${encodeURIComponent(job.id)}/content`, { headers: auth(apiKey), signal });
   if (!response.ok) throw await failure(response);
   const target = file.replace(/\.[a-z0-9]+$/i, '') + '.mp4';
-  return [{ ...writeFile(cwd, target, Buffer.from(await response.arrayBuffer())), seconds: job.seconds, size: job.size }];
+  const saved = [{ ...writeFile(cwd, target, Buffer.from(await response.arrayBuffer())), seconds: job.seconds, size: job.size }];
+  saved.unused = unused;
+  return saved;
 }
 
 // Text to speech (OpenAI /v1/audio/speech); the file's extension picks the format.
-export async function generateSpeech({ baseUrl, apiKey, model, text, file, voice, instructions, language, speed, cwd, signal }) {
+export async function generateSpeech({ baseUrl, apiKey, model, text, file, voice, instructions, language, speed, seed, cwd, signal }) {
   const ext = (path.extname(file).slice(1) || 'mp3').toLowerCase();
   const format = ['mp3', 'wav', 'flac', 'opus', 'aac', 'pcm'].includes(ext) ? ext : 'mp3';
-  const body = { input: text, response_format: format, ...(model ? { model } : {}), ...(voice ? { voice } : {}), ...(instructions ? { instructions } : {}), ...(language ? { language } : {}), ...(speed ? { speed } : {}) };
+  const body = { input: text, response_format: format, ...(model ? { model } : {}), ...(voice ? { voice } : {}), ...(instructions ? { instructions } : {}), ...(language ? { language } : {}), ...(speed ? { speed } : {}), ...(seed != null ? { seed } : {}) };
   const response = await fetch(`${root(baseUrl)}/v1/audio/speech`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth(apiKey) }, body: JSON.stringify(body), signal });
   if (!response.ok) throw await failure(response);
   const target = ext === format ? file : `${file.replace(/\.[a-z0-9]+$/i, '')}.${format}`;
@@ -234,7 +249,7 @@ export async function listVoices({ baseUrl, apiKey, signal }) {
 // Unsloth Studio's audio workflows (/v1/audio/run): music (song or sound effect, also editing a song), speak in a
 // cloned voice, edit what a recording says or how, convert a voice, separate into stems. Every clip it returns
 // is saved as <path>-<role or n>.<ext>.
-export async function audioWorkflow({ baseUrl, apiKey, model, workflow, file, source, reference, text, referenceText, lyrics, instructions, mode, durationS, instrumental, edit, convert, language, cwd, signal }) {
+export async function audioWorkflow({ baseUrl, apiKey, model, workflow, file, source, reference, text, referenceText, lyrics, instructions, mode, durationS, instrumental, edit, convert, language, seed, options, cwd, signal }) {
   const inputs = {};
   if (source) inputs.source = { input_id: await uploadAudio({ baseUrl, apiKey, cwd, file: source, signal }) };
   if (reference) inputs.reference = /^[\w-]{6,}$/.test(reference) && !/\.\w+$/.test(reference)
@@ -245,6 +260,7 @@ export async function audioWorkflow({ baseUrl, apiKey, model, workflow, file, so
     workflow, ...(model ? { model } : {}), ...(text ? { text } : {}), ...(lyrics ? { lyrics } : {}), ...(instructions ? { instructions } : {}),
     ...(mode ? { mode } : {}), ...(durationS ? { duration_s: durationS } : {}), ...(instrumental != null ? { instrumental } : {}),
     ...(language ? { language } : {}), ...(edit ? { edit } : {}), ...(convert ? { convert } : {}), ...(Object.keys(inputs).length ? { inputs } : {}),
+    ...(seed != null ? { seed } : {}), ...(options && Object.keys(options).length ? { options } : {}),
   };
   const response = await fetch(`${root(baseUrl)}/v1/audio/run`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth(apiKey) }, body: JSON.stringify(body), signal });
   if (response.status === 404) throw new Error('this server has no Unsloth Studio audio workflows (music, editing, conversion and separation need Unsloth Studio)');
@@ -408,13 +424,17 @@ export class MediaTool {
             seconds: z.number().optional().describe('Length in seconds (the model rounds it to what it supports)'),
             size: z.string().optional().describe(`Omit for ${VIDEO_SIZE} (the fast default). ${VIDEO_HD} only when the user asks for HD or high quality (about 2.5 times slower); vertical: 544x960`),
             first_frame: z.string().optional().describe('An image of the project the video starts from (image to video)'),
+            seed: z.number().int().optional().describe('Omit for a random one. The same seed and prompt repeat a clip on the same server; a new seed with the same prompt is a variation'),
+            negative: z.string().optional().describe('What to keep out (e.g. "morphing, flicker, extra limbs, on-screen text"), for models that take a negative prompt'),
             ai: aiArg('video'),
           },
           safely(async (args) => {
             const { source, result } = await this.run('video', args.ai, 'generating a video', (s, signal, onProgress) => generateVideo({
-              ...s, prompt: args.prompt, file: args.path, seconds: args.seconds, size: args.size, firstFrame: args.first_frame, cwd: this.cwd, signal, onProgress,
+              ...s, prompt: args.prompt, file: args.path, seconds: args.seconds, size: args.size, firstFrame: args.first_frame, seed: args.seed, negative: args.negative, cwd: this.cwd, signal, onProgress,
             }));
-            return text([`Video by ${by(source)}, saved:`, ...files(result), '', 'Use this path where the video should appear (e.g. <video src="..." controls>).'].join('\n'));
+            return text([`Video by ${by(source)}, saved:`, ...files(result),
+              ...(result.unused?.length ? [`The server did not take: ${result.unused.join(', ')} (the clip was made without them)`] : []),
+              '', 'Use this path where the video should appear (e.g. <video src="..." controls>).'].join('\n'));
           })),
         tool('generate_speech',
           'Turn text into speech and save the audio in the project (the extension picks the format: .mp3, .wav, .flac, .opus, .aac). voice: a saved voice id (see list_voices / create_voice) or a speaker of the model.',
@@ -425,11 +445,12 @@ export class MediaTool {
             instructions: z.string().optional().describe('Tone, emotion or delivery, for models that take it'),
             language: z.string().optional().describe('Language hint, e.g. uk, en'),
             speed: z.number().optional().describe('Speech rate, 1 = normal'),
+            seed: z.number().int().optional().describe('Repeat the same take (models that take a seed); omit for a new one'),
             ai: aiArg('speech'),
           },
           safely(async (args) => {
             const { source, result } = await this.run('speech', args.ai, 'speaking', async (s, signal) => generateSpeech({
-              ...s, text: args.text, file: args.path, voice: await savedVoice({ ...s, voice: args.voice, signal }), instructions: args.instructions, language: args.language, speed: args.speed, cwd: this.cwd, signal,
+              ...s, text: args.text, file: args.path, voice: await savedVoice({ ...s, voice: args.voice, signal }), instructions: args.instructions, language: args.language, speed: args.speed, seed: args.seed, cwd: this.cwd, signal,
             }));
             return text([`Speech by ${by(source)}, saved:`, ...files(result)].join('\n'));
           })),
@@ -502,13 +523,15 @@ export class MediaTool {
             edit: z.record(z.string(), z.any()).optional().describe('edit: {mode: words|delivery, markup, speed, pitch_steps, instructions}; music edits: {action, ranges: [{start_s, end_s}], strength, extend_s}'),
             convert: z.record(z.string(), z.any()).optional().describe('convert: {mode: speech|singing, pitch, pitch_auto, style}'),
             language: z.string().optional(),
+            seed: z.number().int().optional().describe('Repeat a take; omit for a new one'),
+            options: z.record(z.string(), z.any()).optional().describe('Per-model options of the loaded model, e.g. music: {bpm: 96, keyscale: "A minor", timesignature: "4/4"}; the server reports the names it ignores'),
             ai: aiArg('audio'),
           },
           safely(async (args) => {
             const { source, result } = await this.run('audio', args.ai, `${args.workflow}`, (s, signal) => audioWorkflow({
               ...s, workflow: args.workflow, file: args.path, source: args.source, reference: args.reference, text: args.text, referenceText: args.reference_text,
               lyrics: args.lyrics, instructions: args.instructions, mode: args.mode, durationS: args.duration_s, instrumental: args.instrumental,
-              edit: args.edit, convert: args.convert, language: args.language, cwd: this.cwd, signal,
+              edit: args.edit, convert: args.convert, language: args.language, seed: args.seed, options: args.options, cwd: this.cwd, signal,
             }));
             return text([`${args.workflow} by ${by(source)}, saved:`, ...files(result.saved),
               ...(result.warnings.length ? ['', `Warnings: ${result.warnings.join('; ')}`] : []),

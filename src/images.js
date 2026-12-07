@@ -1,5 +1,5 @@
 // Image generation on an AI's own server: POST {baseUrl}/v1/images/generations, the OpenAI images API that
-// Unsloth Studio, LocalAI and OpenAI serve; editing through Unsloth Studio's own API (see editImage). Used for Multi AI members with the Image generator role whose
+// Unsloth Studio, LocalAI and OpenAI serve, or ComfyUI's own API (comfyui.js); editing through Unsloth Studio's own API (see editImage). Used for Multi AI members with the Image generator role whose
 // model draws pictures (Qwen-Image, FLUX…) and cannot take a chat request.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,8 +7,10 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { resolveInside } from './workspace.js';
 import { apiRoot, paced, serverModelId } from './media.js';
+import { comfyImages, comfyUrl, isComfyUI, randomSeed } from './comfyui.js';
 
 const TIMEOUT_MS = 10 * 60 * 1000;   // a first image after a model load can take minutes
+export const LOG_FILE = '.model-loom/images.jsonl';   // the project's generations, newest last (ImageTool.log)
 
 // The endpoint for an AI from Settings → AI: its Base URL with or without /v1.
 export function imagesUrl(baseUrl) {
@@ -39,21 +41,51 @@ async function failure(response) {
   return new Error(`HTTP ${response.status}${message ? `: ${String(typeof message === 'string' ? message : JSON.stringify(message)).slice(0, 500)}` : ''}`);
 }
 
-// Generates n images and saves them as PNG under cwd. Returns [{ path, bytes, width, height }], paths relative to cwd.
-export async function generateImages({ baseUrl, apiKey, model, prompt, size, n = 1, file, cwd, signal }) {
+function save(target, bytes, revisedPrompt) {
+  fs.mkdirSync(path.dirname(target.full), { recursive: true });
+  fs.writeFileSync(target.full, bytes);
+  return { path: target.relative, bytes: bytes.length, ...pngSize(bytes), revisedPrompt };
+}
+
+// Options an OpenAI-compatible server may lack, under their API names: sent only when given; a server that
+// names one in a 400/422 answer gets the request again without it.
+const OPTIONAL = { seed: 'seed', negative: 'negative_prompt', quality: 'quality' };
+
+// Generates n images and saves them as PNG under cwd. Returns { saved: [{ path, bytes, width, height }] (paths
+// relative to cwd), seed: the seed used or sent, unused: the given options the server or model did not take }.
+// comfy: the server is ComfyUI (isComfyUI), which has its own API; there seed is random when unset.
+export async function generateImages({ baseUrl, apiKey, model, prompt, negative, seed, quality, size, n = 1, file, cwd, signal, comfy = false }) {
   if (!baseUrl) throw new Error('this AI has no Base URL, so it has no images endpoint (Settings → AI)');
   const files = targets(file, n).map((target) => {
     const full = resolveInside(cwd, target);
     return { full, relative: path.relative(cwd, full).split(path.sep).join('/') };
   });
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
-  const response = await fetch(imagesUrl(baseUrl), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
-    body: JSON.stringify({ prompt, n, size: size || '1024x1024', response_format: 'b64_json', ...(model ? { model } : {}) }),
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  });
-  if (!response.ok) throw await failure(response);
+  if (comfy) {
+    const result = await comfyImages({ baseUrl, apiKey, model, prompt, negative, seed: seed ?? randomSeed(), size, n, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    if (quality) result.unused.push('quality');
+    return { saved: result.images.slice(0, files.length).map((bytes, i) => save(files[i], bytes)), seed: result.seed, unused: result.unused };
+  }
+  const given = { seed, negative, quality };
+  const extras = Object.fromEntries(Object.entries(OPTIONAL).filter(([key]) => given[key] !== undefined && given[key] !== '').map(([key, name]) => [name, given[key]]));
+  const unused = [];
+  let response;
+  for (;;) {
+    response = await fetch(imagesUrl(baseUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
+      body: JSON.stringify({ prompt, n, size: size || '1024x1024', response_format: 'b64_json', ...(model ? { model } : {}), ...extras }),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (response.ok) break;
+    const error = await failure(response);
+    const refused = Object.keys(extras).filter((name) => error.message.includes(name));
+    if (![400, 422].includes(response.status) || !refused.length) throw error;
+    for (const name of refused) {
+      delete extras[name];
+      unused.push(Object.keys(OPTIONAL).find((key) => OPTIONAL[key] === name));
+    }
+  }
   const data = (await response.json()).data || [];
   if (!data.length) throw new Error('the server returned no images');
   const saved = [];
@@ -68,12 +100,10 @@ export async function generateImages({ baseUrl, apiKey, model, prompt, size, n =
       if (!image.ok) throw await failure(image);
       bytes = Buffer.from(await image.arrayBuffer());
     } else continue;
-    fs.mkdirSync(path.dirname(files[i].full), { recursive: true });
-    fs.writeFileSync(files[i].full, bytes);
-    saved.push({ path: files[i].relative, bytes: bytes.length, ...pngSize(bytes), revisedPrompt: item.revised_prompt });
+    saved.push(save(files[i], bytes, item.revised_prompt));
   }
   if (!saved.length) throw new Error('the server returned no image data');
-  return saved;
+  return { saved, seed: extras.seed, unused };
 }
 
 // ---------------------------------------------------------------- editing (Unsloth Studio)
@@ -344,12 +374,12 @@ export class ImageTool {
     if (this.found && sources.some((s) => s.id === this.found.id)) return this.found;
     this.found = sources.find((s) => IMAGE_MODEL.test(s.model || ''));
     for (const source of this.found ? [] : sources) {
-      if (await servesImages(source)) {
+      if (await servesImages(source) || await isComfyUI(source)) {
         this.found = source;
         break;
       }
     }
-    if (!this.found) throw new Error('No image model found among the AIs in Settings → AI. Add the image server (e.g. Unsloth Studio with Qwen-Image) as an AI with its Base URL, key and model.');
+    if (!this.found) throw new Error('No image model found among the AIs in Settings → AI. Add the image server (e.g. Unsloth Studio with Qwen-Image, or ComfyUI) as an AI with its Base URL, key and model.');
     return this.found;
   }
 
@@ -357,10 +387,10 @@ export class ImageTool {
     this.generations.clear();
   }
 
-  async generate({ ai, prompt, path: file, size = '1024x1024', n = 1 }) {
+  async generate({ ai, prompt, path: file, size = '1024x1024', n = 1, seed, negative, quality }) {
     const source = await this.pick(ai);
     const files = targets(file, n).map((target) => resolveInside(this.cwd, target));
-    const key = JSON.stringify([source.id, source.baseUrl, source.model, prompt.trim(), files, size, n]);
+    const key = JSON.stringify([source.id, source.baseUrl, source.model, prompt.trim(), files, size, n, seed, negative?.trim(), quality]);
     const existing = this.generations.get(key);
     if (existing) {
       const completed = await existing;
@@ -369,7 +399,7 @@ export class ImageTool {
       });
       if (unchanged) return { ...completed.result, reused: true };
     }
-    const operation = this.generateOnce(source, { prompt, file, size, n }).then((result) => ({
+    const operation = this.generateOnce(source, { prompt, file, size, n, seed, negative, quality }).then((result) => ({
       result,
       stamps: result.saved.map((saved) => {
         const full = resolveInside(this.cwd, saved.path);
@@ -387,25 +417,43 @@ export class ImageTool {
     }
   }
 
-  async generateOnce(source, { prompt, file, size, n }) {
+  async generateOnce(source, { prompt, file, size, n, seed, negative, quality }) {
     const controller = new AbortController();
     this.running.add(controller);
     try {
       await paced(source, controller.signal, this.progress);
       this.progress(source.name, `generating ${n > 1 ? `${n} images` : 'an image'}${size ? ` ${size}` : ''}…`);
+      const comfy = await isComfyUI(source);
       try {
-        const saved = await generateImages({ ...source, model: await serverModelId(source), prompt, size, n, file, cwd: this.cwd, signal: controller.signal });
+        const model = comfy ? source.model : await serverModelId(source);
+        const result = await generateImages({ ...source, model, prompt, negative, seed, quality, size, n, file, cwd: this.cwd, signal: controller.signal, comfy });
         this.onRequest(source.id, true);
-        return { source, saved };
+        const logged = this.log({ source, prompt, negative, quality, size, ...result });
+        return { source, comfy, ...result, ...(logged ? {} : { logFailed: true }) };
       } catch (error) {
         if (error.name !== 'AbortError') this.onRequest(source.id, false);
         // Which server answered: the fix is on that machine (load the model there, or pick another AI).
-        if (/^(HTTP \d|fetch failed|the server)/.test(error.message)) error.message = `${source.name} (${imagesUrl(source.baseUrl)}): ${error.message}`;
+        if (/^(HTTP \d|fetch failed|the server)/.test(error.message)) error.message = `${comfy ? `${source.name} (ComfyUI ${comfyUrl(source.baseUrl)})` : `${source.name} (${imagesUrl(source.baseUrl)})`}: ${error.message}`;
         throw error;
       }
     } finally {
       this.running.delete(controller);
       this.progress(source.name, '');
+    }
+  }
+
+  // One JSON line per generation in the project's LOG_FILE, so a chat can see what was drawn before and not
+  // repeat it. Returns false when the line could not be written (the images are saved all the same).
+  log({ source, prompt, negative, quality, size, saved, seed, unused }) {
+    const entry = { time: new Date().toISOString(), ai: source.name, model: source.model || undefined, prompt, negative: negative || undefined,
+      quality: quality || undefined, seed, size, files: saved.map((f) => f.path), unused: unused.length ? unused : undefined };
+    try {
+      const full = resolveInside(this.cwd, LOG_FILE);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.appendFileSync(full, `${JSON.stringify(entry)}\n`);
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -416,6 +464,7 @@ export class ImageTool {
     try {
       await paced(source, controller.signal, this.progress);
       this.progress(source.name, `${mode === 'edit' ? 'editing' : `${mode}:`} ${path.basename(image)}…`);
+      if (await isComfyUI(source)) throw new Error(`${source.name} is a ComfyUI server: edit_image does not work with ComfyUI yet, only generate_image does`);
       try {
         const saved = await editImage({ ...source, model: await serverModelId(source), mode, source: image, file, cwd: this.cwd, codec: this.codec, signal: controller.signal, ...options });
         this.onRequest(source.id, true);
@@ -452,12 +501,20 @@ export class ImageTool {
             size: z.string().optional().describe('WIDTHxHEIGHT in px, each a multiple of 16 (e.g. 1024x1024, 1344x768); default 1024x1024'),
             n: z.number().int().min(1).max(3).optional().describe('Number of images, 1-3 (default 1); use more than one only when the user asks for variants'),
             ai: z.string().optional().describe(`Usually omit: the chat's image model is used. Only to choose between image models${names.length > 1 ? ` (${names.join(', ')})` : ''}; never the name of a chat model`),
+            negative: z.string().optional().describe('What must not appear, for models with a negative prompt (ComfyUI checkpoint models such as SDXL, servers that take negative_prompt). FLUX and Qwen-Image ignore it: also describe the wanted alternative in the prompt'),
+            seed: z.number().int().min(0).max(2 ** 48).optional().describe('Usually omit: a new random seed is used. Pass a seed from an earlier result, with the same prompt and size, only to repeat or slightly vary that image'),
+            quality: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Detail level for GPT-Image servers (OpenAI): high for heroes, covers, small text; omit for the server default'),
           },
           async (args) => {
             try {
-              const { source, saved, reused } = await this.generate({ ...args, n: args.n || 1 });
+              const { source, saved, reused, comfy, seed, unused = [], logFailed } = await this.generate({ ...args, n: args.n || 1 });
               const lines = saved.map((f) => `- ${f.path} (${f.width && f.height ? `${f.width}x${f.height}, ` : ''}${Math.round(f.bytes / 1024)} KB)`);
-              return { content: [{ type: 'text', text: [reused ? `Already generated by ${source.name} for this user request. No new image was generated; reuse these existing files:` : `Generated by ${source.name}${source.model ? ` (${source.model})` : ''} and saved:`, ...lines, '', 'Image generation is complete. Continue the next step using these paths; if a code member owns integration, call mcp__multi__delegate with the existing path. Reference these files relative to the file that uses them (e.g. from index.html in the project root: src="assets/img/hero.png").'].join('\n') }] };
+              const notes = [
+                ...(seed === undefined ? [] : [`Seed: ${seed}${comfy ? '' : ' (sent to the server)'}`]),
+                ...(unused.length ? [`Not supported by this server or model, so not used: ${unused.join(', ')}`] : []),
+                ...(logFailed ? [`The generation log ${LOG_FILE} could not be written`] : []),
+              ];
+              return { content: [{ type: 'text', text: [reused ? `Already generated by ${source.name} for this user request. No new image was generated; reuse these existing files:` : `Generated by ${source.name}${source.model ? ` (${source.model})` : ''} and saved:`, ...lines, ...notes, '', 'Image generation is complete. Continue the next step using these paths; if a code member owns integration, call mcp__multi__delegate with the existing path. Reference these files relative to the file that uses them (e.g. from index.html in the project root: src="assets/img/hero.png").'].join('\n') }] };
             } catch (error) {
               const message = error.name === 'AbortError' ? 'stopped' : error.name === 'TimeoutError' ? 'the server did not answer in 10 minutes' : error.message;
               return { content: [{ type: 'text', text: `Image generation failed: ${message}` }], isError: true };
@@ -471,7 +528,7 @@ export class ImageTool {
             '- outpaint: extend the canvas by `extend` px per side; prompt describes the whole scene.',
             '- upscale: enlarge `upscale` times (default 2) with redrawn detail; prompt is a short description of the image.',
             '- reference: a new image from `image` plus `references` (Image 1 = image, Image 2… = references, in order); prompt describes the new image.',
-            'Every mode works with Unsloth Studio; other servers support only edit and inpaint.',
+            'Every mode works with Unsloth Studio; other servers support only edit and inpaint; ComfyUI none.',
           ].join('\n'),
           {
             image: z.string().describe('The image to change, a path in the project (e.g. assets/img/cat.png)'),
