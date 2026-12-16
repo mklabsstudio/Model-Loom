@@ -61,10 +61,14 @@ export const THINKING = {
   medium: { effort: 'medium', budget: 6000 },
   high: { effort: 'high', budget: 12000 },
   extra: { effort: 'xhigh', budget: 24000 },
+  // GPT-6.3 Astra through Codex only: Codex gives the model a 24-hour budget and its clock tool for the turn.
+  persistent: { effort: 'persistent', budget: 24000 },
 };
+// Persistent reasoning exists only for GPT-6.3 Astra, and only Codex sends it; elsewhere the level acts as Extra.
+export const persistentThinking = (format, model) => format === 'codex' && /^gpt-6\.3-astra\b/i.test(String(model || ''));
 // A level's budget within Settings → General → Max thinking (maxThinking, tokens); no cap keeps the level's own.
-export const thinkingOf = (level, maxThinking) => {
-  const target = THINKING[level];
+export const thinkingOf = (level, maxThinking, persistent = false) => {
+  const target = THINKING[level === 'persistent' && !persistent ? 'extra' : level];
   return target && maxThinking > 0 ? { ...target, budget: Math.min(target.budget, maxThinking) } : target;
 };
 
@@ -353,7 +357,7 @@ const UNCHANGED = 'Продовжити без змін';
 
 export class AgentSession {
   // emit(event) receives every SDK message plus {type: 'permission_request' | 'ended' | 'error'}.
-  constructor({ id, cwd, env, model, permissionMode, thinking, fixedThinking, maxThinking, tools, disallowedTools, resume, plugins, skills, skillCatalog, sdkSettings, toolAccess, mcpServers, rules, toolPolicy, repeatHint, turnReminder, emit, queryFactory }) {
+  constructor({ id, cwd, env, model, persistent, permissionMode, thinking, fixedThinking, maxThinking, growthLimits, tools, disallowedTools, resume, plugins, skills, skillCatalog, sdkSettings, toolAccess, mcpServers, rules, toolPolicy, repeatHint, turnReminder, emit, queryFactory }) {
     this.id = id;
     this.cwd = cwd;
     this.emit = emit;
@@ -362,6 +366,7 @@ export class AgentSession {
     this.thinking = thinking;
     this.fixedThinking = THINKING[fixedThinking] ? fixedThinking : '';
     this.maxThinking = maxThinking;
+    this.persistent = persistent === true;
     this.sdkSessionId = resume || null;
     this.pendingPermissions = new Map();
     this.pendingQuestions = new Map();
@@ -389,7 +394,7 @@ export class AgentSession {
       },
     });
     this.repeats = guardRepeats({ hint: repeatHint, onStop: (text) => this.emit({ type: 'limit_notice', text }) });
-    this.growthGuard = new SessionGrowthGuard({ maxThinking });
+    this.growthGuard = new SessionGrowthGuard({ maxThinking, limits: growthLimits });
     const toolRan = async (input, _id, options) => {
       const growth = this.growthGuard.beforeTool(input);
       if (growth.continue === false && !await this.#confirmGrowth(options?.signal)) return growth;
@@ -408,7 +413,7 @@ export class AgentSession {
       } };
       return result;
     };
-    const startThinking = thinkingOf(this.fixedThinking || thinking, maxThinking);
+    const startThinking = thinkingOf(this.fixedThinking || thinking, maxThinking, this.persistent);
     this.query = (queryFactory || query)({
       prompt: this.queue,
       options: {
@@ -542,12 +547,17 @@ export class AgentSession {
   }
 
   async setThinking(level) {
-    const target = thinkingOf(level, this.maxThinking);
+    const target = thinkingOf(level, this.maxThinking, this.persistent);
     if (!target) return;
     this.thinking = level;
     if (this.fixedThinking) return;
     await this.query.setMaxThinkingTokens(target.budget);
     await this.query.applyFlagSettings({ effortLevel: target.effort }).catch(() => {});
+  }
+
+  // Settings → General → Context safeguard applies to open chats from the next step.
+  setGrowthLimits(limits) {
+    this.growthGuard.configure(limits);
   }
 
   async setMaxThinking(tokens) {
@@ -589,6 +599,8 @@ export class AgentSession {
     this.queue.close();
     this.query.close();
   }
+
+  #persistentNow() { return this.persistent && (this.fixedThinking || this.thinking) === 'persistent'; }
 
   // Long reasoning is not paused: the turn keeps running while the card offers to drop the reasoning
   // limit for this chat's model or to end the turn.
@@ -635,13 +647,13 @@ export class AgentSession {
     const question = {
       reasoning: `Роздуми AI перевищили ${this.growthGuard.thinkingStopChars.toLocaleString('uk').replace(/\s/g, ' ')} символів за одну відповідь. Продовжити коротшими кроками?`,
       compaction: 'Контекст чату автоматично стиснуто вдруге за одну відповідь. Продовжити коротшими кроками?',
-    }[this.growthGuard.stopKind] || 'Результати переглядів і команд накопичили понад 120 000 символів без запису змін у файл. Продовжити коротшими кроками?';
+    }[this.growthGuard.stopKind] || `Результати переглядів і команд накопичили понад ${this.growthGuard.readStopChars.toLocaleString('uk').replace(/\s/g, ' ')} символів без запису змін у файл. Продовжити коротшими кроками?`;
     const proceed = 'Продовжити коротшими кроками';
     this.growthQuestion = (async () => {
       const response = await this.#askQuestion({ tool_input: { questions: [{
         header: 'Контекст', question, multiSelect: false, options: [
           { label: proceed, description: 'Використати вже зібрані дані та продовжити ту саму задачу.' },
-          { label: UNCHANGED, description: 'Задача продовжується як була; у цьому чаті цей запобіжник і ліміт роздумів більше не спрацьовують.' },
+          { label: UNCHANGED, description: 'Задача продовжується як була; у цьому чаті цей запобіжник і ліміт роздумів більше не спрацьовують. Ліміти й вимкнення для всіх чатів: Settings → General → Context safeguard.' },
           { label: 'Завершити поточний хід', description: 'Залишити виконану роботу та повернути керування вам.' },
         ],
       }] } }, undefined, { signal: controller.signal });
@@ -716,7 +728,8 @@ export class AgentSession {
       for await (let message of this.query) {
         this.toolAccess?.observe?.(message);
         const grew = this.growthGuard.observe(message);
-        if (grew && this.growthGuard.stopKind === 'reasoning') void this.#offerUnlimitedThinking();
+        // Persistent reasoning is meant to run for hours: its length is not a reason to ask.
+        if (grew && this.growthGuard.stopKind === 'reasoning') { if (!this.#persistentNow()) void this.#offerUnlimitedThinking(); }
         else if (grew) {
           // Do not await a control round-trip inside the SDK iterator: draining events
           // must continue so the interrupt can finish.

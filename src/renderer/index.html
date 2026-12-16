@@ -68,6 +68,7 @@
     <section id="messages" class="messages"></section>
 
     <div class="composer-wrap">
+      <div id="price-warning" class="price-warning" role="alert" hidden></div>
       <div id="background-tasks" class="background-tasks" hidden></div>
       <div id="tasks" class="tasks" hidden></div>
       <form id="composer" class="composer">
@@ -103,6 +104,7 @@
             <option value="medium">Thinking: Medium</option>
             <option value="high">Thinking: High</option>
             <option value="extra">Thinking: Extra</option>
+            <option value="persistent" hidden disabled title="GPT-6.3 Astra keeps working on the task for up to 24 hours; uses many more tokens">Thinking: Persistent</option>
           </select>
         </label>
         <label class="foot-chip ai-chip" title="Which AI answers in this chat">
@@ -280,6 +282,7 @@
     <div class="dialog-actions">
       <button type="button" class="ghost" id="chat-preview-close">Close</button>
       <button type="button" class="primary danger-fill" id="chat-preview-delete">Delete</button>
+      <button type="button" class="primary" id="chat-preview-open" hidden>Go to</button>
     </div>
   </dialog>
   <dialog id="env-dialog" class="env-dialog" aria-labelledby="env-dialog-title">
@@ -371,6 +374,21 @@
         <input name="maxThinkingTokens" type="number" min="1024" max="128000" step="1">
         <span class="hint">The most one AI reply may spend thinking, at any thinking level; lower levels use less. Fewer tokens save the usage limit but leave less room for hard tasks. 31999 is Claude Code's own default. An AI can override it in Settings → AI → Limits.</span>
       </label>
+      <div class="settings-group">
+        <label class="check settings-group-title"><input name="contextGuard" type="checkbox"> Context safeguard
+          <span class="hint">Pause a step that reads a lot without changing files or has its context compacted twice in one reply, and ask how to continue; also ask when the AI thinks too long. Off: no pauses or warnings in any chat.</span>
+        </label>
+        <fieldset id="context-guard-fields" class="settings-group-fields">
+          <label>Pause after reads without edits, characters
+            <input name="readStopChars" type="number" min="10000" max="2000000" step="1000">
+            <span class="hint">Output of reads, searches and commands collected without a file edit before the pause. 120000 by default.</span>
+          </label>
+          <label>Thinking limit, characters
+            <input name="thinkingStopChars" type="number" min="4000" max="1000000" step="1000">
+            <span class="hint">Thinking in one reply before the AI asks whether to lift the limit; never more than Max thinking × 4. 64000 by default.</span>
+          </label>
+        </fieldset>
+      </div>
       <label>Claude Code chats in the list
         <select name="claudeCodeChats">
           <option value="bottom">Below your chats</option>
@@ -525,13 +543,15 @@
 
     <section class="tab-panel ai-panel" data-panel="ai" hidden>
       <p class="hint" data-i18n-html="ai-hint">Each AI is a model server with its own address, API key and model. New chats start with the <b>Default</b> one. A saved AI can be picked in the menu under the chat box. <span class="os-mac">Keys are stored encrypted in the macOS keychain.</span><span class="os-win">Keys are stored encrypted by Windows (DPAPI) for your Windows account.</span></p>
-      <div id="claude-account" class="claude-account" hidden>
+      <div id="claude-account" class="claude-account">
         <div class="claude-account-head">
           <span class="claude-account-title">Anthropic account</span>
-          <span id="claude-account-state" class="claude-account-state on"></span>
+          <span class="account-info" tabindex="0" role="note" aria-label="How this sign-in works"><span class="model-help-mark" aria-hidden="true">?</span><span class="account-pop" data-i18n-html="claude-account-hint">To sign in, copy the command and run it in Model Loom's terminal panel: <code>claude auth login</code>. It finishes on Anthropic's page; Model Loom never sees your credentials. An AI with no address and no API key uses this account.</span></span>
+          <span id="claude-account-state" class="claude-account-state"></span>
           <span class="claude-account-actions">
-            <button type="button" id="claude-add-ai" class="primary small">Add models…</button>
-            <button type="button" id="claude-signout" class="ghost small">Sign out</button>
+            <button type="button" id="claude-copy-login" class="primary small" hidden>Copy command</button>
+            <button type="button" id="claude-add-ai" class="primary small" hidden>Add models…</button>
+            <button type="button" id="claude-signout" class="ghost small" hidden>Sign out</button>
           </span>
         </div>
         <div id="claude-models" class="claude-models" hidden>
@@ -541,11 +561,11 @@
             <button type="button" id="claude-models-add" class="primary small">Add</button>
           </div>
         </div>
-        <p class="hint" data-i18n-html="claude-account-hint">Signed in with Claude Code's own <code>claude auth login</code> in the terminal, on Anthropic's page; Model Loom never sees your credentials. An AI with no address and no API key uses this account.</p>
       </div>
       <div id="codex-account" class="claude-account">
         <div class="claude-account-head">
           <span class="claude-account-title">Codex · ChatGPT account</span>
+          <span class="account-info" tabindex="0" role="note" aria-label="How this sign-in works"><span class="model-help-mark" aria-hidden="true">?</span><span class="account-pop" data-i18n-html="codex-account-hint">Sign in on OpenAI’s official website in your browser. No API key is needed. Codex stores login tokens in the system credential store (macOS Keychain or Windows Credential Manager); sign-in fails if secure storage is unavailable. Your password is never sent to Model Loom. This account is separate from other Codex installations.</span></span>
           <span id="codex-account-state" class="claude-account-state" role="status" aria-live="polite">Not signed in</span>
           <span class="claude-account-actions">
             <button type="button" id="codex-signin" class="primary small">Sign in with ChatGPT</button>
@@ -562,8 +582,13 @@
             <button type="button" id="codex-models-add" class="primary small" disabled>Add</button>
           </div>
         </div>
-        <p class="hint" data-i18n-html="codex-account-hint">Sign in on OpenAI’s official website in your browser. No API key is needed. Codex stores login tokens in the system credential store (macOS Keychain or Windows Credential Manager); sign-in fails if secure storage is unavailable. Your password is never sent to Model Loom. This account is separate from other Codex installations.</p>
         <p id="codex-account-error" class="error" role="alert" hidden></p>
+      </div>
+      <div class="use-last-model">
+        <div class="use-last-model-head">
+          <label class="check"><input id="use-last-model" type="checkbox"> Use the last model instead of the default</label>
+          <span class="account-info" tabindex="0" role="note" aria-label="What this option does"><span class="model-help-mark" aria-hidden="true">?</span><span class="account-pop">New chats start with the AI used last. Chats already made keep their own AI.</span></span>
+        </div>
       </div>
       <div id="ai-list" class="ai-list"></div>
       <div class="dialog-actions">

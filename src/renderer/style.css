@@ -167,6 +167,11 @@ body.sidebar-initializing { transition: none; }
 
 button, select, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
+/* Button and tab text is not selectable (a drag over Settings selected the tab names); text fields still are. */
+button, select, [role="tab"], .tabs { -webkit-user-select: none; user-select: none; }
+/* Number fields without the up/down arrows (Max thinking, timeouts, limits): the number is typed. */
+input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 
 button.primary, button.ghost {
   border-radius: 8px;
@@ -912,6 +917,7 @@ dialog .toast { position: absolute; bottom: 76px; }
 .chat-preview h2 { margin: 0 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-preview-messages { flex: 1; min-height: 0; margin: 8px 0 0; padding: 12px 16px; border: 1px solid var(--border-soft); border-radius: 8px; }
 .chat-preview-tool { font-size: 12px; color: var(--muted); margin: 2px 0; }
+.chat-preview-messages .msg-actions { display: none; }   /* read only: no Fork or Copy from a preview */
 /* The buttons sit below the list's border, not on it. */
 .chats-browser .dialog-actions, .chat-preview .dialog-actions { margin-top: 18px; flex-shrink: 0; }
 .chats-browser-eye { width: 28px; height: 24px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: none;
@@ -1263,6 +1269,13 @@ dialog label.check { flex-direction: row; flex-wrap: wrap; align-items: center; 
 dialog label.check .hint { flex-basis: 100%; padding-left: 24px; }
 dialog label.check.sub-check { padding-left: 24px; }
 dialog label.check:has(input:disabled) { opacity: .55; }
+/* A setting with its own options: the switch heads a box, its fields sit inside and are locked while it is off. */
+.settings-group { margin: 4px 0 16px; padding: 12px 12px 0; border: 1px solid var(--border-soft); border-radius: 10px; }
+dialog .settings-group label.settings-group-title { font-weight: 600; }
+dialog .settings-group label.settings-group-title .hint { font-weight: 400; }
+.settings-group-fields { margin: 0; padding: 0 0 0 24px; border: 0; min-width: 0; transition: opacity .15s; }
+.settings-group-fields:disabled { opacity: .4; }
+.settings-group-fields:disabled input { cursor: not-allowed; background: var(--surface-2); }
 
 /* collapsible sections, rename field, menu danger item */
 .section-toggle { display: flex; align-items: center; gap: 5px; border: none; background: transparent; padding: 0; color: inherit; font: inherit; min-width: 0; }
@@ -1436,7 +1449,7 @@ dialog .multi-roles-menu label { flex-direction: row; align-items: center; gap: 
 .multi-main-info { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; margin-left: 2px; border: 1px solid var(--muted); border-radius: 50%; font-size: 10px; font-weight: 600; line-height: 1; text-transform: none; letter-spacing: 0; cursor: help; vertical-align: 0; }
 .multi-main-info:hover, .multi-main-info:focus-visible { color: var(--text); border-color: var(--text); outline: none; }
 .multi-main-pop { display: none; position: absolute; z-index: 20; top: calc(100% + 6px); left: -6px; width: min(460px, 70vw); padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); font-size: 12px; font-weight: 400; line-height: 1.45; color: var(--text); cursor: default; }
-.multi-main-info:hover .multi-main-pop, .multi-main-info:focus .multi-main-pop { display: grid; gap: 8px; }
+.multi-main-info:hover .multi-main-pop, .multi-main-info:focus-visible .multi-main-pop { display: grid; gap: 8px; }
 .multi-main-pop-item { display: grid; gap: 2px; }
 .multi-main-pop-item b { font-size: 12px; }
 .multi-main-hint { grid-column: 1 / -1; margin: 0 6px 4px; font-size: 12px; color: var(--muted); }
@@ -1589,7 +1602,7 @@ dialog.skill-picker { width: min(520px, 92vw); padding: 18px 18px 12px; }
 
 /* Settings: one size for every tab (the largest, the Multi AI and AI lists), so switching tabs does not
    resize the dialog; a tab's content scrolls inside and its buttons stay at the bottom. */
-#settings-dialog[open] { width: min(920px, 94vw); height: min(760px, 90vh); display: flex; flex-direction: column; }
+#settings-dialog[open] { width: min(920px, 94vw); height: min(800px, 94vh); display: flex; flex-direction: column; }
 /* The title above the tab bar, not beside it: longer translated tab names get the dialog's full width and wrap to a
    second row instead of running under the title. */
 #settings-dialog .settings-head { flex-shrink: 0; gap: 10px; flex-direction: column; align-items: center; }
@@ -1608,9 +1621,30 @@ dialog.skill-picker { width: min(520px, 92vw); padding: 18px 18px 12px; }
    the Close/Save buttons at the bottom. */
 #settings-dialog .tab-panel { padding-right: 14px; margin-right: -14px; }
 #settings-dialog .tab-panel > .dialog-actions { margin-top: auto; padding-top: 12px; position: sticky; bottom: 0; background: var(--surface); }
+/* A fade above the buttons: a card that scrolls under them dims out instead of ending in a hard cut. Over empty
+   space it does not show. */
+#settings-dialog .tab-panel > .dialog-actions::before { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: 28px; background: linear-gradient(to bottom, transparent, var(--surface)); pointer-events: none; opacity: 0; transition: opacity .15s; }
+#settings-dialog .tab-panel.more-below > .dialog-actions::before { opacity: 1; }
+/* The same fade at the top once the tab is scrolled (markScroll, app.js); it takes no room. */
+#settings-dialog .tab-panel::before { content: ''; display: block; position: sticky; top: 0; z-index: 2; flex-shrink: 0; height: 28px; margin-bottom: -28px; background: linear-gradient(to top, transparent, var(--surface)); pointer-events: none; opacity: 0; transition: opacity .15s; }
+#settings-dialog .tab-panel.scrolled-top::before { opacity: 1; }
 #settings-dialog .ai-list, #settings-dialog .skills-list { max-height: none; }
 /* The AI tabs scroll as a whole, accounts included: their parts keep full height instead of the list shrinking and scrolling alone. */
 #settings-dialog .ai-panel > * { flex-shrink: 0; }
+/* Settings → AI: lower cards in the AIs list (it scrolls with the accounts), so six and more show at once. */
+#ai-list, #multi-list { gap: 5px; }
+:is(#ai-list, #multi-list) .ai-card.collapsed { padding: 5px 12px; }
+:is(#ai-list, #multi-list) .ai-summary-text { gap: 5px; }   /* the name and its details read as two lines, not one block */
+:is(#ai-list, #multi-list) .ai-summary-name { line-height: 1.2; }
+:is(#ai-list, #multi-list) .ai-summary-detail { line-height: 1.25; }
+/* Settings → Multi AI: the (?) after a team's name (teamHelp, app.js) - its AIs and what their roles do, on hover. */
+.team-help { vertical-align: -2px; margin-left: 2px; font-weight: 400; }
+.team-help-note { display: none; max-height: 70vh; overflow-y: auto; }
+.team-help:hover .team-help-note, .team-help:focus-visible .team-help-note { display: grid; gap: 8px; }
+.team-help-member { display: grid; gap: 2px; }
+.team-help-member + .team-help-member { border-top: 1px solid var(--border-soft); padding-top: 8px; }
+.team-help-source { color: var(--muted); }
+.team-help-name b { font-weight: 600; }
 .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .tab { white-space: nowrap; flex-shrink: 0; }
 .tab { display: inline-grid; }
@@ -1637,7 +1671,7 @@ dialog.skill-picker { width: min(520px, 92vw); padding: 18px 18px 12px; }
 .ai-editor-body .ai-card-actions { position: static; flex-shrink: 0; margin: 0 22px; }
 
 /* Search (sidebar Search or ⌘K): one field, the All / Sessions / Code types, results with keyboard selection. */
-dialog.search-dialog { width: min(680px, 92vw); height: min(620px, 82vh); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+dialog.search-dialog { width: min(920px, 94vw); height: min(760px, 90vh); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
 dialog.search-dialog:not([open]) { display: none; }
 .search-head { display: flex; align-items: center; gap: 8px; padding: 18px 18px 6px 22px; }
 .search-head input { flex: 1; border: none; background: transparent; padding: 4px 0; font-size: 16px; color: var(--text); }
@@ -1656,6 +1690,9 @@ dialog.search-dialog:not([open]) { display: none; }
 .search-item .si-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .search-item .si-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-item .si-detail { color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+.search-item { cursor: pointer; }
+.search-item .si-eye { flex-shrink: 0; }
+.search-mark { background: rgba(255, 200, 0, 0.35); color: inherit; border-radius: 3px; padding: 0 1px; }
 .search-item .si-enter { color: var(--faint); visibility: hidden; }
 .search-item.selected .si-enter { visibility: visible; }
 .search-empty { color: var(--faint); font-size: 13.5px; padding: 18px 12px; }
@@ -1682,19 +1719,42 @@ dialog.search-dialog:not([open]) { display: none; }
 .fork-toggle svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; transition: transform 0.12s; }
 .fork-toggle.folded svg { transform: rotate(-90deg); }
 /* Anthropic account (Settings → AI): shown once Claude Code is signed in. */
-.claude-account { border: 1px solid var(--border-soft); border-radius: 12px; padding: 10px 14px; margin: 0 0 14px; }
-.claude-account-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.claude-account { border: 1px solid var(--border-soft); border-radius: 10px; padding: 7px 8px 7px 12px; margin: 0 0 8px; }
+.claude-account-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* The (?) after an account's name or the "Use the last model" option: its note pops up on hover or focus, like the
+   Multi AI role notes (.multi-main-info). */
+.account-info { position: relative; display: inline-flex; padding: 2px; margin-left: -4px; cursor: help; outline: none; }
+.account-info:hover .model-help-mark, .account-info:focus-visible .model-help-mark { border-color: var(--text); color: var(--text); }
+.account-pop { display: none; position: absolute; z-index: 20; top: calc(100% + 6px); left: -6px; width: min(420px, 70vw); padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); font-size: 12px; font-weight: 400; line-height: 1.45; color: var(--text); white-space: normal; cursor: default; }
+/* :focus-visible, not :focus: after a click the note still goes away with the pointer; Tab still opens it. */
+.account-info:hover .account-pop, .account-info:focus-visible .account-pop { display: block; }
 .claude-account-title { font-weight: 600; font-size: 13.5px; }
 .claude-account-state { color: var(--muted); font-size: 12.5px; flex: 1; min-width: 0; }
 .claude-account-state.on { color: var(--ok); }
-.claude-account-actions { display: flex; gap: 6px; }
+.claude-account-actions { display: flex; gap: 6px; justify-content: flex-end; }   /* min-width: alignAccountActions (app.js) */
 .claude-account .hint { margin: 6px 0 0; }
+.claude-account-state { text-align: right; }
+/* The plan after the email: one width for pro, plus, max…, text from the left, so equal emails line up. */
+.account-plan { display: inline-block; min-width: 3.4em; margin-left: .3em; text-align: left; }
+.account-plan:empty { display: none; }
+/* Settings → AI "Use the last model": lines up with the account cards' text (1px border + 12px padding); its (?)
+   shows the note under the label's text, like the accounts' notes. */
+.use-last-model { padding: 0 13px; margin: 4px 0 0; }   /* 8px card margin + 4px above, ai-list's 12px below */
+.use-last-model-head { display: flex; align-items: center; gap: 8px; }
+dialog .use-last-model label.check { margin: 0; }
+dialog .use-last-model label.check input { margin: 0; }
 .claude-models { margin-top: 10px; border-top: 1px solid var(--border-soft); padding-top: 8px; }
 .claude-models-list { display: flex; flex-direction: column; gap: 2px; max-height: 280px; overflow-y: auto; }
 #settings-dialog label.claude-model { flex-direction: row; align-items: center; gap: 9px; margin: 0; padding: 5px 6px; border-radius: 8px; color: var(--text); cursor: pointer; }
 #settings-dialog label.claude-model:hover { background: var(--surface-2); }
 #settings-dialog label.claude-model:has(input:disabled) { color: var(--faint); cursor: default; }
 .claude-model-name { font-size: 13px; white-space: nowrap; }
+/* (?) after a GPT-6.3 Astra model: its window and price note */
+.model-help { position: relative; display: inline-flex; flex-shrink: 0; cursor: help; outline: none; }
+.model-help-mark { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border: 1.5px solid var(--muted); border-radius: 50%; color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1; }
+.model-help:hover .model-help-mark, .model-help:focus-visible .model-help-mark, .model-help.open .model-help-mark { border-color: var(--text); color: var(--text); }
+.model-help-note { display: none; position: fixed; z-index: 200; width: 280px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font-size: 12px; line-height: 1.45; white-space: normal; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+.model-help:hover .model-help-note, .model-help:focus-visible .model-help-note, .model-help.open .model-help-note { display: block; }
 .claude-model-added { font-size: 12px; white-space: nowrap; }
 .claude-model-credits { font-size: 11px; white-space: nowrap; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, currentColor 12%, transparent); opacity: .85; }
 .claude-model-detail { color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1715,6 +1775,15 @@ dialog.search-dialog:not([open]) { display: none; }
 /* Background tasks running now, above the composer */
 .background-tasks { max-width: 780px; margin: 0 auto 8px; padding: 0 14px; display: flex; flex-direction: column; gap: 4px; max-height: 120px; overflow-y: auto; font-size: 13px; color: var(--muted); }
 .background-tasks[hidden] { display: none; }
+/* GPT-6.3 Astra 828k nearing the price step: the background-task line, in red, until "Got it" */
+.price-warning { max-width: 780px; margin: 0 auto 8px; padding: 0 14px; font-size: 13px; }
+.price-warning[hidden] { display: none; }
+.price-warning-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 8px 6px 10px; border: 1px solid color-mix(in srgb, var(--bad) 55%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--bad) 12%, transparent); color: var(--bad); }
+.price-warning-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); flex-shrink: 0; }
+.price-warning .task-kind { font-weight: 600; flex-shrink: 0; }
+.price-warning .task-summary { color: var(--text); min-width: 0; white-space: normal; overflow: visible; }
+.price-warning-ok { margin-left: auto; flex-shrink: 0; padding: 2px 12px; font-size: 12px; border-color: var(--bad); color: var(--bad); background: transparent; }
+.price-warning-ok:hover { background: var(--bad); color: #fff; }
 .background-task { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 0; }
 .background-task .task-stop { margin-left: auto; flex-shrink: 0; padding: 1px 10px; font-size: 12px; }
 .task-kind { color: var(--text); flex-shrink: 0; }

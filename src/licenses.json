@@ -1,8 +1,8 @@
 {
- "generated": "2026-12-07",
+ "generated": "2026-12-16",
  "app": {
   "name": "Model Loom",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "license": "MIT"
  },
  "electron": {
@@ -75,7 +75,7 @@
   },
   {
    "name": "@openai/codex",
-   "version": "0.170.0",
+   "version": "0.177.4",
    "license": "Apache-2.0",
    "proprietary": false,
    "homepage": "https://github.com/openai/codex",
@@ -84,7 +84,7 @@
   },
   {
    "name": "@openai/codex",
-   "version": "0.170.0-darwin-arm64",
+   "version": "0.177.4-darwin-arm64",
    "license": "Apache-2.0",
    "proprietary": false,
    "homepage": "https://github.com/openai/codex",
@@ -93,7 +93,7 @@
   },
   {
    "name": "@openai/codex",
-   "version": "0.170.0-win32-x64",
+   "version": "0.177.4-win32-x64",
    "license": "Apache-2.0",
    "proprietary": false,
    "homepage": "https://github.com/openai/codex",

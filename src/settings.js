@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, safeStorage } from 'electron';
+import { LONG_CONTEXT } from './long-context.js';
 
 const DEFAULTS = {
   // The AIs to choose from: { id, name, baseUrl, apiKey, model, instructions }. baseUrl, apiKey and model below
@@ -25,6 +26,7 @@ const DEFAULTS = {
   envPresets: [],                      // [{ id, name, envText }]: variables saved once, picked in any folder's Environment
   always: { skills: [], rules: [] },   // ids whose text goes into every session's system prompt
   pinned: [],                          // session ids pinned to the top of the chat list
+  useLastModel: false,                // new chats start with the AI used last (renderer keeps it), not the Default one
   hourlyLimits: true,                  // the chat's ring shows an AI's shortest limit (5-hour) instead of its fullest
   pinnedFolders: [],                   // folders pinned under Recent in the chat list
   unread: [],                          // saved chats marked unread
@@ -35,6 +37,9 @@ const DEFAULTS = {
   autoCloseMin: 10,                    // an open chat not on screen and doing nothing is closed after this many minutes (0: never)
   apiTimeoutMin: 10,                   // how long a chat waits for the model server's answer to one request (API_TIMEOUT_MS)
   maxThinkingTokens: 31999,            // the most one reply may spend thinking, at any level (MODEL_LOOM_MAX_THINKING)
+  contextGuard: true,                  // pause a turn that reads a lot without edits, compacts twice or thinks too long
+  readStopChars: 120000,               // tool output without a file edit before that pause, characters
+  thinkingStopChars: 64000,            // thinking in one reply before the AI asks to lift the limit, characters
   claudeCodeChats: 'bottom',           // the Claude Code section of the chat list: 'top' (above your chats) or 'bottom'
   leanTools: true,                     // role-specific built-ins; optional MCP tools load on demand
   trimColdHistory: true,              // a Claude chat resumed on another model or after 1 h goes with its older steps trimmed
@@ -224,7 +229,13 @@ export function limitsPrompt(limits) {
   return lines.join('\n');
 }
 
-export function upsertProvider(settings, { id, name, baseUrl, apiKey, model, instructions, format, limits, multiOnly, dropOldThinking }) {
+const codexKey = (model, contextWindow) => contextWindow === LONG_CONTEXT.window ? LONG_CONTEXT.value : model;
+export const codexChoice = (p) => codexKey(p.model, p.contextWindow);
+
+export function upsertProvider(settings, { id, name, baseUrl, apiKey, model, instructions, format, limits, multiOnly, dropOldThinking, contextWindow }) {
+  // The Settings editor does not send the window: an AI keeps the one it was added with while its model stays the same.
+  const before = id ? settings.providers.find((p) => p.id === id) : null;
+  if (contextWindow === undefined && before?.model === (model || '').trim()) contextWindow = before.contextWindow;
   const entry = {
     id: id || crypto.randomUUID(),
     name: (name || '').trim(),
@@ -239,10 +250,12 @@ export function upsertProvider(settings, { id, name, baseUrl, apiKey, model, ins
     multiOnly: !!multiOnly,
     // A local server's requests carry only the latest step's reasoning (relay.js OLD_THINKING_HEADER).
     dropOldThinking: !!dropOldThinking && format !== 'openai' && format !== 'codex',
+    contextWindow: format === 'codex' && (model || '').trim() === LONG_CONTEXT.model && contextWindow === LONG_CONTEXT.window ? contextWindow : 0,
   };
   if (!entry.limits) delete entry.limits;
   if (!entry.multiOnly) delete entry.multiOnly;
   if (!entry.dropOldThinking) delete entry.dropOldThinking;
+  if (!entry.contextWindow) delete entry.contextWindow;
   // An endpoint pasted as the address (https://openrouter.ai/api/v1/audio/speech) is kept as the API under it.
   entry.baseUrl = entry.baseUrl.replace(/\/+$/, '').replace(/\/(audio\/(speech|transcriptions|translations)|videos|images\/(generations|edits)|chat\/completions|completions|embeddings|responses|models|messages)$/, '');
   if (!entry.name) throw new Error('Give the AI a name.');
@@ -286,14 +299,16 @@ export function addCodexModels(settings, catalog, selected) {
   }
   const choices = new Map(catalog.map(model => [model.value, model]));
   if (selected.some(value => !choices.has(value))) throw new Error('The Codex model list changed. Open Add models again.');
-  const taken = new Set(settings.providers.filter(p => p.format === 'codex').map(p => p.model));
+  const taken = new Set(settings.providers.filter(p => p.format === 'codex').map(codexChoice));
   let next = settings;
   const added = [];
   for (const value of new Set(selected)) {
     if (taken.has(value)) continue;
     const model = choices.get(value);
     // GPT models compact at 80% of their window unless the user sets another compactPercent.
-    const result = upsertProvider(next, { name: model.name || value, model: value, format: 'codex', limits: { compactPercent: 80 } });
+    const long = value === LONG_CONTEXT.value;
+    const result = upsertProvider(next, { name: model.name || value, model: long ? LONG_CONTEXT.model : value, format: 'codex', limits: { compactPercent: 80 },
+      ...(long ? { contextWindow: LONG_CONTEXT.window } : {}) });
     next = result.settings;
     added.push(result.id);
   }
@@ -378,6 +393,12 @@ const MODEL_VARS = [
 export const MAX_THINKING_DEFAULT = 31999;
 // An AI's own Max thinking (Settings → AI → Limits) wins over the general one.
 export const thinkingCapOf = (settings, ai) => ai?.limits?.maxThinking || maxThinkingOf(settings);
+// Settings → General → Context safeguard, for SessionGrowthGuard.configure().
+export const growthLimitsOf = (settings) => ({
+  enabled: settings?.contextGuard !== false,
+  readStopChars: Number(settings?.readStopChars) >= 10000 ? Math.round(Number(settings.readStopChars)) : 120000,
+  thinkingStopChars: Number(settings?.thinkingStopChars) >= 4000 ? Math.round(Number(settings.thinkingStopChars)) : 64000,
+});
 export const maxThinkingOf = (settings) => (Number(settings?.maxThinkingTokens) >= 1024 ? Math.round(Number(settings.maxThinkingTokens)) : MAX_THINKING_DEFAULT);
 export function buildEnv(settings) {
   const env = { ...process.env };

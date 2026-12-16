@@ -5,6 +5,19 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { LONG_CONTEXT } from './long-context.js';
+
+// GPT-6.3 Astra twice: the standard 258k window and the 828k one (settings.js LONG_CONTEXT); window and priceAbove
+// let the model list explain both.
+export function withLongContext(models) {
+  const out = [];
+  for (const model of models) {
+    if (model.value !== LONG_CONTEXT.model) { out.push(model); continue; }
+    out.push({ ...model, name: `${model.name} 258k`, window: 258_400, priceAbove: LONG_CONTEXT.priceAbove });
+    out.push({ ...model, value: LONG_CONTEXT.value, name: `${model.name} 828k`, isDefault: false, window: 828_400, priceAbove: LONG_CONTEXT.priceAbove, long: true });
+  }
+  return out;
+}
 
 export function codexExecutable(platform = process.platform, arch = process.arch) {
   const triples = {
@@ -190,7 +203,7 @@ export class CodexAccount extends EventEmitter {
       if (cursor) cursors.add(cursor);
     } while (cursor);
     if (!(await this.status()).loggedIn) throw new Error('Sign in with ChatGPT before adding Codex models.');
-    return [...models.values()];
+    return withLongContext([...models.values()]);
   }
 
   async login() {

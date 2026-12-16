@@ -8,8 +8,8 @@ export const TOOL_OUTPUT_CHARS = 6000;
 const READ_TOOLS = /^(?:Read|Grep|Glob|Bash)$|^mcp__.+__(?:read_file|list_directory|run_command|job_status)$/;
 const EDIT_TOOLS = /^(?:Write|Edit)$|^mcp__.+__write_file$/;
 const READ_WARNING_CHARS = 24000;
-const READ_STOP_CHARS = 120000;
-const THINKING_STOP_CHARS = 64000;
+export const READ_STOP_CHARS = 120000;
+export const THINKING_STOP_CHARS = 64000;
 // About four characters a token: a lower Max thinking setting stops a model that ignores its budget sooner.
 const CHARS_PER_TOKEN = 4;
 // One automatic compaction per user turn is normal; a second one means the turn refills the window faster
@@ -34,13 +34,30 @@ function readableChars(value) {
 }
 
 export class SessionGrowthGuard {
-  constructor({ onStop = () => {}, maxThinking } = {}) {
+  constructor({ onStop = () => {}, maxThinking, limits } = {}) {
     this.onStop = onStop;
-    this.setMaxThinking(maxThinking);
+    this.maxThinking = maxThinking;
+    this.configure(limits);
     this.reset();
   }
+  // Settings → General → Context safeguard: on/off and the two pause limits, in characters.
+  configure({ enabled = true, readStopChars, thinkingStopChars } = {}) {
+    this.enabled = enabled !== false;
+    this.readStopChars = readStopChars > 0 ? readStopChars : READ_STOP_CHARS;
+    this.thinkingLimit = thinkingStopChars > 0 ? thinkingStopChars : THINKING_STOP_CHARS;
+    this.setMaxThinking(this.maxThinking);
+    if (!this.enabled) {
+      this.stopped = '';
+      this.stopKind = '';
+    }
+  }
   setMaxThinking(tokens) {
-    this.thinkingStopChars = tokens > 0 ? Math.min(THINKING_STOP_CHARS, tokens * CHARS_PER_TOKEN) : THINKING_STOP_CHARS;
+    this.maxThinking = tokens;
+    this.thinkingStopChars = tokens > 0 ? Math.min(this.thinkingLimit, tokens * CHARS_PER_TOKEN) : this.thinkingLimit;
+  }
+  // No pauses or warnings: the user turned the safeguard off in Settings or chose to continue this chat unchanged.
+  get off() {
+    return this.unlimited || !this.enabled;
   }
   reset() {
     this.readChars = 0;
@@ -67,9 +84,9 @@ export class SessionGrowthGuard {
     this.stopKind = '';
   }
   beforeTool(input) {
-    if (this.unlimited) return {};
-    if (!this.stopped && READ_TOOLS.test(input.tool_name) && this.readChars > READ_STOP_CHARS) {
-      this.stop('More than 120,000 characters of tool output accumulated without a successful file edit.');
+    if (this.off) return {};
+    if (!this.stopped && READ_TOOLS.test(input.tool_name) && this.readChars > this.readStopChars) {
+      this.stop(`More than ${this.readStopChars.toLocaleString('en')} characters of tool output accumulated without a successful file edit.`);
     }
     return this.stopped ? { continue: false, stopReason: this.stopped } : {};
   }
@@ -80,14 +97,15 @@ export class SessionGrowthGuard {
       this.readChars = 0;
       this.warned = false;
     }
-    if (!READ_TOOLS.test(input.tool_name) || this.unlimited) return '';
+    if (!READ_TOOLS.test(input.tool_name) || this.off) return '';
     this.readChars += readableChars(input.tool_response);
-    if (this.readChars <= READ_WARNING_CHARS || this.warned) return '';
+    const warnAt = Math.min(READ_WARNING_CHARS, Math.round(this.readStopChars / 2));
+    if (this.readChars <= warnAt || this.warned) return '';
     this.warned = true;
-    return 'Context safeguard: tool output exceeded 24,000 characters without a file edit. Reuse the material already read; use targeted symbol searches or small ranges for remaining gaps. If investigation itself is the task, summarize findings so far before further exploration.';
+    return `Context safeguard: tool output exceeded ${warnAt.toLocaleString('en')} characters without a file edit. Reuse the material already read; use targeted symbol searches or small ranges for remaining gaps. If investigation itself is the task, summarize findings so far before further exploration.`;
   }
   observe(message) {
-    if (this.stopped || this.unlimited) return false;
+    if (this.stopped || this.off) return false;
     if (isAutoCompaction(message) && ++this.compactions > COMPACTIONS_PER_TURN) {
       return this.stop('The context was compacted automatically more than once in one turn.', 'compaction');
     }

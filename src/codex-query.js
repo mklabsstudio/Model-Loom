@@ -59,8 +59,10 @@ export function saveGenerated(cwd, savedPath) {
 
 export class CodexQuery {
   // seed (transcript.js codexItems): the history of a chat that comes from another engine, given to a new thread.
-  constructor({ prompt, options }, { client, history, compactPercent = 80, seed }) {
+  constructor({ prompt, options }, { client, history, compactPercent = 80, contextWindow, seed }) {
     Object.assign(this, { prompt, options, client, history, seed });
+    // GPT-6.3 Astra 828k (long-context.js): Codex's model_context_window; 0 keeps the model's standard window.
+    this.contextWindow = Number.isInteger(contextWindow) && contextWindow > 0 ? contextWindow : 0;
     // Compact at this share of the model's context window (AI limit compactPercent, 1-100; GPT default 80).
     this.compactPercent = Number.isFinite(compactPercent) && compactPercent >= 1 && compactPercent <= 100 ? compactPercent : 80;
     this.output = new MessageQueue();
@@ -175,7 +177,8 @@ export class CodexQuery {
         // Codex's own skills (imagegen, …) are not Model Loom's: the model would read them before every image.
         'skills.include_instructions': false, web_search: this.options.tools && !this.options.tools.includes('WebSearch') ? 'disabled' : 'live',
         // Model Loom compresses before a user turn; Codex retains its overflow safeguard.
-        'features.async_compaction': false, model_post_turn_compact_threshold_percent: 0 },
+        'features.async_compaction': false, model_post_turn_compact_threshold_percent: 0,
+        ...(this.contextWindow ? { model_context_window: this.contextWindow } : {}) },
       developerInstructions: [typeof systemPrompt === 'string' ? systemPrompt : systemPrompt?.append,
         claudeMemory(this.options.cwd, this.options.env?.CLAUDE_CONFIG_DIR || undefined),
         environmentFacts(this.options.cwd),

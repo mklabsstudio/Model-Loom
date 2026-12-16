@@ -1,6 +1,6 @@
 # Third-party notices
 
-Model Loom 0.3.3 is licensed under the MIT License (see LICENSE). It ships with the software below. Each part keeps its own license; the license of Model Loom's own code does not cover it.
+Model Loom 0.3.4 is licensed under the MIT License (see LICENSE). It ships with the software below. Each part keeps its own license; the license of Model Loom's own code does not cover it.
 
 ## Claude Agent SDK and Claude Code (Anthropic)
 
@@ -14,9 +14,9 @@ Not open source. © Anthropic PBC. All rights reserved. Use is subject to Anthro
 
 The official Codex CLI is licensed under Apache-2.0. Model Loom bundles the pinned npm package and runs its native app-server without modifying the CLI executable. Its license is separate from Model Loom’s MIT license. Source and license: https://github.com/openai/codex. Model Loom is not made, endorsed or supported by OpenAI. Access to GPT models through a ChatGPT account depends on the account plan and OpenAI’s service terms.
 
-- @openai/codex 0.170.0 (Apache-2.0)
-- @openai/codex 0.170.0-darwin-arm64 (Apache-2.0)
-- @openai/codex 0.170.0-win32-x64 (Apache-2.0)
+- @openai/codex 0.177.4 (Apache-2.0)
+- @openai/codex 0.177.4-darwin-arm64 (Apache-2.0)
+- @openai/codex 0.177.4-win32-x64 (Apache-2.0)
 
 ## Electron and Chromium
 
@@ -331,15 +331,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### @openai/codex 0.170.0
+### @openai/codex 0.177.4
 
 License: Apache-2.0 · https://github.com/openai/codex
 
-### @openai/codex 0.170.0-darwin-arm64
+### @openai/codex 0.177.4-darwin-arm64
 
 License: Apache-2.0 · https://github.com/openai/codex
 
-### @openai/codex 0.170.0-win32-x64
+### @openai/codex 0.177.4-win32-x64
 
 License: Apache-2.0 · https://github.com/openai/codex
 

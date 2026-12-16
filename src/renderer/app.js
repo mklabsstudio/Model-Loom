@@ -21,15 +21,19 @@
 
   // ---------------------------------------------------------------- sessions
 
-  function newSessionView(id, { cwd, title, branch, mode }) {
-    const session = {
+  function newSessionView(id, options) {
+    const session = sessionState(id, options);
+    state.sessions.set(id, session);
+    return session;
+  }
+  // A chat's state and view; newSessionView keeps it among the open chats, a preview (previewChat) does not.
+  function sessionState(id, { cwd, title, branch, mode }) {
+    return {
       id, cwd, branch, mode, title: title || 'New session', view: el('div', 'session-view'),
       status: 'starting', model: '', blocks: new Map(), tools: new Map(), streamedMessages: new Set(), context: null, contextMembers: [],
       connectors: [], outputs: new Map(), sdkId: null, lastActivity: Date.now(),
       tasks: new Map(), taskCalls: new Map(), tasksOpen: null, background: [], stoppingTasks: new Set(), foreground: new Set(), questions: new Map(), skillCalls: new Map(),
     };
-    state.sessions.set(id, session);
-    return session;
   }
 
   async function startSession({ resume, title, cwd, store, time } = {}) {
@@ -111,7 +115,7 @@
     $('messages').replaceChildren(session ? session.view : startView());
     if (session) relayoutChat();
     $('mode-select').value = session ? session.mode : state.draft.mode;
-    $('thinking-select').value = session?.thinking || state.draft.thinking;
+    showThinking(session?.thinking || state.draft.thinking);
     renderAiSelect();
     updateHeader();
     renderOpenList();
@@ -203,13 +207,13 @@
     else notify(session, failed ? 'error' : 'done', failed ? detail : '');
   }
 
-  function notify(session, kind, detail = '') {
+  function notify(session, kind, detail = '', late = false) {
     const prefs = state.settings?.notifications || {};
     if (kind === 'limit') watchLimitReset(session, detail);
     const turnEnd = !['action', 'reset'].includes(kind);
     if (turnEnd && session.notified) return;
     if (turnEnd) session.notified = kind;
-    if (prefs.enabled === false || prefs[kind] === false || notifyHidden(session, prefs.when)) return;
+    if (prefs.enabled === false || prefs[kind] === false || (!late && notifyHidden(session, prefs.when))) return;
     const text = String(detail || '').replace(/\s+/g, ' ').trim();
     const label = window.i18n?.t(NOTIFY_TEXT[kind]) ?? NOTIFY_TEXT[kind];
     const body = text ? `${label}: ${text}` : label;
@@ -226,7 +230,23 @@
   // "The limit has reset": when a chat stops at a limit, the time it ends is taken from the usage windows of the chat's
   // AI (Settings → Usage: the latest reset among the used-up ones), else from the limit's own text ("resets 3pm",
   // "resets 15:30"). No time known: no notice. A new turn of the chat (sent anyway, or with another AI) cancels it.
-  const resetTimers = new Map();          // chat id → timer
+  // A timer can't be trusted to fire on time: while the Mac sleeps its clock stops, so a limit that reset during the
+  // sleep would be told about only (sleep length) late. The reset time is kept as a wall-clock moment instead and
+  // checked every 30 s and when the window gets focus or becomes visible, so after waking the notice comes at once.
+  const resetDue = new Map();             // chat id → { session, at }
+  function checkResets() {
+    const now = Date.now();
+    for (const [id, { session, at }] of resetDue) {
+      if (now < at) continue;
+      resetDue.delete(id);
+      // Found late (the Mac slept through the reset): the user wasn't there when it happened, so tell even if this
+      // chat is open and focused now.
+      notify(session, 'reset', '', now - at > 60_000);
+    }
+  }
+  setInterval(checkResets, 30_000);
+  window.addEventListener('focus', checkResets);
+  document.addEventListener('visibilitychange', checkResets);
   function resetTimeFromText(text) {
     const m = /\bresets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i.exec(text || '');
     if (!m) return 0;
@@ -238,8 +258,7 @@
     return at.getTime();
   }
   function watchLimitReset(session, text) {
-    clearTimeout(resetTimers.get(session.id));
-    resetTimers.delete(session.id);
+    resetDue.delete(session.id);
     const provider = session.provider || state.settings?.activeProvider || '';
     const ids = new Set(provider.startsWith(MULTI)
       ? (state.settings.multis || []).find((m) => MULTI + m.id === provider)?.members.map((m) => m.provider) || []
@@ -248,11 +267,7 @@
     const used = limitWindows().filter((w) => ids.has(w.id) && w.percent >= 100 && w.resetsAt > now);
     const at = used.length ? Math.max(...used.map((w) => w.resetsAt)) : resetTimeFromText(text);
     if (!(at > now)) return;
-    // setTimeout holds at most ~24.8 days; a weekly limit fits.
-    resetTimers.set(session.id, setTimeout(() => {
-      resetTimers.delete(session.id);
-      notify(session, 'reset');
-    }, Math.min(at - now + 30_000, 2 ** 31 - 1)));
+    resetDue.set(session.id, { session, at: at + 30_000 });
   }
 
   function markUnseen(session) {
@@ -271,8 +286,7 @@
     // A new turn may notify again; a limit or an error already told about stands for the turn's end.
     if (status === 'running' && was !== 'waiting') {
       session.notified = '';
-      clearTimeout(resetTimers.get(session.id));
-      resetTimers.delete(session.id);
+      resetDue.delete(session.id);
     }
     if (status === 'waiting' && was !== 'waiting') notify(session, 'action');
     reportWorking();
@@ -748,7 +762,9 @@
     folder: '<svg class="side-icon" viewBox="0 0 20 20"><path d="M3 6.5V15a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1H9.5L8 5H4a1 1 0 0 0-1 1.5z"/></svg>',
   };
   const codeSearched = () => search.type === 'all' || search.type === 'code';
-  const search = { type: 'all', items: [], selected: 0, code: [], codeQuery: '', codeTimer: null };
+  const textSearched = () => search.type === 'all' || search.type === 'sessions';
+  // text: the chats whose messages hold the query (main.js 'chats:search-text'), by chat id, for textQuery.
+  const search = { type: 'all', items: [], selected: 0, code: [], codeQuery: '', codeTimer: null, text: new Map(), textQuery: '', textTimer: null };
 
   const searchFolder = () => active()?.cwd || state.draft.folder || '';
 
@@ -763,12 +779,23 @@
       })) });
     }
     if (search.type === 'all' || search.type === 'sessions') {
-      const chats = chatEntries().sort((a, b) => b.time - a.time)
-        .filter((entry) => query ? `${entry.title} ${entry.cwd || ''}`.toLowerCase().includes(query) : !isTeamTask(entry))
+      // Chats named by the query first, then the ones that have it in their messages, with the place it is in.
+      const inText = query.length >= 2 && search.textQuery === query ? search.text : new Map();
+      const named = (entry) => `${entry.title} ${entry.cwd || ''}`.toLowerCase().includes(query);
+      const all = chatEntries().sort((a, b) => b.time - a.time);
+      const chats = (query ? [...all.filter(named), ...all.filter((entry) => !named(entry) && inText.has(entry.sdkId))] : all.filter((entry) => !isTeamTask(entry)))
         .slice(0, query ? 40 : 8);
-      groups.push({ title: query ? 'Sessions' : 'Recents', items: chats.map((entry) => ({
-        icon: 'session', title: entry.title, detail: folderName(entry.cwd || ''), run: () => { openEntry(entry); revealChat(entry); },
-      })) });
+      groups.push({ title: query ? 'Sessions' : 'Recents', items: chats.map((entry) => {
+        const hit = query && !named(entry) ? inText.get(entry.sdkId) : null;
+        const run = () => { openEntry(entry); revealChat(entry); if (hit) revealText(entry, query); };
+        return {
+          icon: 'session', title: entry.title, detail: hit ? `${hit.snippet}${hit.count > 1 ? `  ×${hit.count}` : ''}` : folderName(entry.cwd || ''),
+          run,
+          // A chat found by its name opens at its start, one found by a message at that message.
+          preview: entry.sdkId ? () => previewChat({ id: entry.sdkId, cwd: entry.cwd, store: entry.store, title: entry.title, modified: entry.time },
+            { query: hit ? query : '', open: () => { $('search-dialog').close(); run(); } }) : null,
+        };
+      }) });
     }
     if (codeSearched() && query.length >= 2 && search.codeQuery === query) {
       groups.push({ title: 'Code', items: search.code.map((hit) => ({
@@ -794,7 +821,7 @@
     const query = $('search-input').value.trim();
     const box = $('search-results');
     if (!search.items.length) {
-      const waiting = codeSearched() && query.length >= 2 && search.codeQuery !== query.toLowerCase();
+      const waiting = query.length >= 2 && ((codeSearched() && search.codeQuery !== query.toLowerCase()) || (textSearched() && search.textQuery !== query.toLowerCase()));
       box.replaceChildren(el('div', 'search-empty', waiting ? 'Searching…' : search.type === 'code' && query.length < 2 ? 'Type at least two letters to search the code of this folder' : 'Nothing found'));
       return;
     }
@@ -803,10 +830,18 @@
       el('div', 'search-group', escapeHtml(group.title)),
       ...group.items.map((item) => {
         const i = index++;
-        const row = el('button', `search-item${i === search.selected ? ' selected' : ''}`,
+        const row = el('div', `search-item${i === search.selected ? ' selected' : ''}`,
           `${ICONS[item.icon]}<span class="si-main"><span class="si-title">${escapeHtml(item.title)}</span>${item.detail ? `<span class="si-detail">${escapeHtml(item.detail)}</span>` : ''}</span><span class="si-enter">↵</span>`);
-        row.type = 'button';
         row.setAttribute('role', 'option');
+        if (item.preview) {
+          // The eye of Settings → Browse: the chat in a read-only window, with Go to.
+          const eye = el('button', 'chats-browser-eye si-eye', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>');
+          eye.type = 'button';
+          eye.title = window.i18n.t('Preview');
+          eye.setAttribute('aria-label', eye.title);
+          eye.onclick = (event) => { event.stopPropagation(); item.preview(); };
+          row.querySelector('.si-enter').before(eye);
+        }
         row.onmousemove = () => { if (search.selected !== i) { search.selected = i; markSelected(); } };
         row.onclick = () => runSearchItem(i);
         return row;
@@ -918,11 +953,65 @@
     }, 200);
   }
 
+  // The messages of the chats are searched in the main process the same way; the list redraws when it answers.
+  function searchTextSoon() {
+    clearTimeout(search.textTimer);
+    const query = $('search-input').value.trim().toLowerCase();
+    if (!textSearched() || query.length < 2 || search.textQuery === query) return;
+    search.textTimer = setTimeout(async () => {
+      const chats = new Map(chatEntries().filter((entry) => entry.sdkId).sort((a, b) => b.time - a.time)
+        .map((entry) => [entry.sdkId, { id: entry.sdkId, store: entry.store, cwd: entry.cwd }]));
+      const hits = await window.desk.searchChatTexts(query, [...chats.values()]).catch(() => null);
+      if (!hits || $('search-input').value.trim().toLowerCase() !== query) return;
+      search.text = new Map(hits.map((hit) => [hit.id, hit]));
+      search.textQuery = query;
+      renderSearch();
+    }, 200);
+  }
+
+  // A chat opened from a match in its messages scrolls to the first message that has it, marked for a moment.
+  // The chat may still be loading (a big one takes several seconds): looked for until it is on screen with that
+  // message, for up to 30 seconds.
+  // The first message of a chat's view that has the query (lower case), its text first: { node, step }. A text the
+  // chat shows inside a folded step (a GPT chat's tool call written as text) is found there too, and its step unfolded.
+  function findInChat(session, query) {
+    const messages = chatMessages(session);
+    const has = (part) => part.textContent.toLowerCase().includes(query);
+    const node = messages.find((msg) => [...msg.querySelectorAll('.bubble-text, :scope > .text')].some(has))
+      || messages.find(has);
+    if (!node) return null;
+    const step = [...node.querySelectorAll('details')].find((d) => has(d) && ![...d.querySelectorAll('details')].some(has));
+    if (step?.classList.contains('step-folded')) {
+      let toggle = step.previousElementSibling;
+      while (toggle && !toggle.classList.contains('steps-toggle')) toggle = toggle.previousElementSibling;
+      toggle?.click();
+    }
+    if (step) step.open = true;
+    return { node, step };
+  }
+  async function revealText(entry, query) {
+    for (let tries = 0; tries < 300; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const session = active();
+      if (!session || (session !== entry.session && session.sdkId !== entry.sdkId)) continue;
+      const found = findInChat(session, query);
+      if (!found) continue;
+      const { node, step } = found;
+      chatFollow.follows = false;
+      (step || node).scrollIntoView({ block: 'center' });
+      node.classList.remove('chapter-flash');
+      requestAnimationFrame(() => node.classList.add('chapter-flash'));
+      return;
+    }
+  }
+
   function openSearch(type = 'all') {
     search.type = type;
     search.selected = 0;
     search.code = [];
     search.codeQuery = '';
+    search.text = new Map();
+    search.textQuery = '';
     $('search-input').value = '';
     renderSearch();
     $('search-dialog').showModal();
@@ -937,6 +1026,7 @@
       search.selected = 0;
       renderSearch();
       searchCodeSoon();
+      searchTextSoon();
       $('search-input').focus();
     };
   }
@@ -944,6 +1034,7 @@
     search.selected = 0;
     renderSearch();
     searchCodeSoon();
+    searchTextSoon();
   });
   $('search-input').addEventListener('keydown', (event) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -1882,8 +1973,9 @@
       return { ...entry, message: { ...entry.message, content: blocks } };
     });
   }
-  async function loadHistoryInto(session, sdkSessionId) {
-    const messages = carriedTools(await window.desk.historyMessages(sdkSessionId, session.cwd, session.store));
+  // A preview (previewChat) passes the messages it read: drawn the same way, without what an open chat restores.
+  async function loadHistoryInto(session, sdkSessionId, loaded = null) {
+    const messages = carriedTools(loaded || await window.desk.historyMessages(sdkSessionId, session.cwd, session.store));
     session.replaying = true;                          // old results must not start anything again
     // Each answer gets its line again, as it did live: from the user's message to the answer's last line, and the
     // API responses in between as its steps (the times come from the chat file, main.js).
@@ -1976,6 +2068,7 @@
     closeTurn(session);
     footer();
     session.replaying = false;
+    if (session.preview) return;
     // A reopened chat shows the skills it used pinned again, unless its composer already has a draft.
     if (session.sentSkills?.size && !attachmentDrafts.has(draftKey(session))) attachmentDrafts.set(draftKey(session), [...session.sentSkills.values()]);
     syncTasks(session, sdkSessionId);
@@ -3834,7 +3927,66 @@
     return row;
   }
 
+  // GPT-6.3 Astra 828k (src/long-context.js): the window Codex is asked for, the input size where the API bills the whole
+  // request at about twice the input price, and the point (85% of it) where the chat warns.
+  const LONG_WINDOW = 872000;
+  const PRICE_ABOVE = 272000;
+  const PRICE_WARN = Math.round(PRICE_ABOVE * 0.85);
+  const kTokens = (n) => `${Math.round(n / 1000)}k`;
+
+  // The (?) after a GPT-6.3 Astra model in Add models: what its window is and when it costs more. A click opens the
+  // note without ticking the model; it stays open while the pointer is over it.
+  function windowHelp(model) {
+    const help = el('span', 'model-help');
+    help.tabIndex = 0;
+    help.setAttribute('role', 'button');
+    help.setAttribute('aria-label', window.i18n.t('About this model\'s context window'));
+    const text = model.long
+      ? window.i18n.t('Extended context window of {window} tokens. Longer requests can use more of your ChatGPT plan allowance. Model Loom shows a reminder at about {warn} tokens.')
+      : window.i18n.t('Standard context window of {window} tokens. Model Loom compresses the chat before the window fills up.');
+    const note = el('span', 'model-help-note', escapeHtml(text.replaceAll('{window}', kTokens(model.window)).replaceAll('{warn}', kTokens(PRICE_WARN))));
+    help.append(el('span', 'model-help-mark', '?'), note);
+    // Fixed under the mark, kept inside the window: the model list scrolls and would clip it.
+    const place = () => {
+      const mark = help.getBoundingClientRect();
+      const width = Math.min(280, window.innerWidth - 16);
+      note.style.width = `${width}px`;
+      note.style.left = `${Math.max(8, Math.min(mark.left + mark.width / 2 - width / 2, window.innerWidth - width - 8))}px`;
+      note.style.top = `${mark.bottom + 6}px`;
+    };
+    help.onmouseenter = place;
+    help.onfocus = place;
+    const toggle = (event) => { event.preventDefault(); event.stopPropagation(); place(); help.classList.toggle('open'); };
+    help.onclick = toggle;
+    help.onkeydown = (event) => { if (event.key === 'Enter' || event.key === ' ') toggle(event); if (event.key === 'Escape') help.classList.remove('open'); };
+    help.onmouseleave = () => help.classList.remove('open');
+    return help;
+  }
+
+  // A GPT-6.3 Astra 828k chat nearing the price step: a red line above the composer until the user acknowledges it
+  // (per chat, kept across restarts).
+  const priceAckKey = (id) => `longContextAck:${id}`;
+  function renderPriceWarning() {
+    const box = $('price-warning');
+    const session = active();
+    const ai = session && state.settings?.providers.find((p) => p.id === session.provider);
+    const tokens = session?.context?.totalTokens || 0;
+    const show = !!ai && ai.contextWindow === LONG_WINDOW && (tokens >= PRICE_WARN || session.demoPriceWarning) && !localStorage.getItem(priceAckKey(session.id));
+    box.hidden = !show;
+    if (!show) return box.replaceChildren();
+    const used = session.demoPriceWarning ? PRICE_WARN : tokens;
+    const message = window.i18n.t('Context: {used} tokens. Longer requests may use up your ChatGPT plan allowance faster.')
+      .replaceAll('{used}', kTokens(used));
+    const row = el('div', 'price-warning-row', `<span class="price-warning-dot"></span><span class="task-kind">${escapeHtml(window.i18n.t('Extended context'))}</span><span class="task-summary">${escapeHtml(message)}</span>`);
+    const ok = el('button', 'ghost small price-warning-ok', escapeHtml(window.i18n.t('Got it')));
+    ok.type = 'button';
+    ok.onclick = () => { localStorage.setItem(priceAckKey(session.id), '1'); session.demoPriceWarning = false; renderPriceWarning(); };
+    row.append(ok);
+    box.replaceChildren(row);
+  }
+
   function renderContext() {
+    renderPriceWarning();
     const usage = active()?.context;
     const ring = $('context-ring');
     const circumference = 2 * Math.PI * 8;
@@ -4868,7 +5020,7 @@
       // A new chat is already starting from this box (Enter pressed again while its process starts): no second chat.
       if (newChatStart) return;
       session = await startNewChat();
-      if (session) resetDraftProvider();              // the next new chat starts with the default AI again
+      if (session) resetDraftProvider(session);              // the next new chat starts with the default AI again
     }
     if (!session) return;
     // Selections attached as context go in the message as quotes, before what was typed.
@@ -4895,7 +5047,7 @@
     if (!session || session.status === 'ended' || session.status === 'error') {
       if (newChatStart) return;
       session = await startNewChat();
-      if (session) resetDraftProvider();
+      if (session) resetDraftProvider(session);
     }
     if (!session) return;
     session.autoSteps = 0;
@@ -4982,12 +5134,35 @@
       session.thinking = level;
       window.desk.setThinking(session.id, level);
     }
-    // The choice is also the default for new sessions.
+    // The choice becomes this AI's own level (restored when a chat switches back to it), not the other AIs'.
     state.draft.thinking = level;
-    window.desk.saveThinking(level);
+    const provider = session?.provider || state.draft.provider;
+    if (provider) state.settings.thinkingByProvider = { ...(state.settings.thinkingByProvider || {}), [provider]: level };
+    else state.settings.thinking = level;
+    window.desk.saveThinking(level, provider);
   };
+  // The Thinking level last chosen for this AI, else the general default (never the level of the chat's previous AI).
+  const THINKING_LEVELS = ['low', 'medium', 'high', 'extra', 'persistent'];
+  const thinkingFor = (provider) => {
+    const level = state.settings?.thinkingByProvider?.[provider];
+    if (THINKING_LEVELS.includes(level)) return level;
+    return THINKING_LEVELS.includes(state.settings?.thinking) ? state.settings.thinking : 'high';
+  };
+  // Thinking: Persistent is offered only for GPT-6.3 Astra through Codex (sessions.js persistentThinking); with
+  // another AI a stored Persistent shows as Extra, the level that AI gets instead.
+  function persistentFor(provider) {
+    const ai = state.settings?.providers?.find((p) => p.id === provider);
+    return ai?.format === 'codex' && /^gpt-6\.3-astra\b/i.test(String(ai.model || ''));
+  }
+  function showThinking(level, provider = active()?.provider || state.draft.provider) {
+    const persistent = persistentFor(provider);
+    const option = $('thinking-select').querySelector('option[value="persistent"]');
+    option.hidden = option.disabled = !persistent;
+    $('thinking-select').value = level === 'persistent' && !persistent ? 'extra' : level;
+  }
   $('new-session').onclick = () => {
-    state.draft.provider = chosenDraftProvider() || state.settings.activeProvider;
+    state.draft.provider = chosenDraftProvider() || newChatProvider();
+    state.draft.thinking = thinkingFor(state.draft.provider);
     activate(null);
   };
 
@@ -5016,20 +5191,40 @@
       else localStorage.removeItem('draftProvider');
     } catch { /* not kept */ }
   };
+  // Settings → AI "Use the last model": new chats start with the AI the last chat started or switched to, else the
+  // Default one. Chats already made keep their own AI.
+  const rememberLastProvider = (id) => {
+    try { if (id) localStorage.setItem('lastProvider', id); } catch { /* not kept */ }
+  };
+  const newChatProvider = () => {
+    if (state.settings?.useLastModel) {
+      const id = localStorage.getItem('lastProvider');
+      if (id && canChat(id)) return id;
+    }
+    return state.settings.activeProvider;
+  };
   // A chat started from the draft: the next new chat gets the default AI again, however it is opened (New session,
   // a folder's +, closing the last chat). Resetting only the stored choice left the AI picked by hand in the draft.
-  const resetDraftProvider = () => {
+  const resetDraftProvider = (session) => {
+    rememberLastProvider(session?.provider || state.draft.provider);
     chooseDraftProvider('');
-    state.draft.provider = state.settings.activeProvider;
+    state.draft.provider = newChatProvider();
   };
 
   // No AI that can answer: none has an address or a key, and Claude Code is not signed in (an AI with neither uses
   // that account). The AI menu gives way to Set AI, which opens Settings → AI. state.claudeSignedIn is null until asked;
   // a build without the Claude account check counts as not signed in.
   async function checkClaudeAccount() {
-    const status = window.desk.claudeAccount?.status;
-    state.claudeSignedIn = status ? await status().then((s) => !!s?.loggedIn).catch(() => false) : false;
-    updateAiSetup();
+    const ask = window.desk.claudeAccount?.status;
+    const status = ask ? await ask().catch(() => null) : null;
+    // Kept for Settings → AI, so its Anthropic card opens with this answer instead of changing on sight.
+    if (status) {
+      rememberAccount('claude', status);
+      applyClaudeAccount(status);
+    } else {
+      state.claudeSignedIn = false;
+      updateAiSetup();
+    }
   }
   function updateAiSetup() {
     const providers = state.settings?.providers || [];
@@ -5079,6 +5274,8 @@
     if (!session && select.value !== current) state.draft.provider = select.value;
     select.disabled = !!session && (session.status === 'running' || session.status === 'waiting' || session.status === 'compressing');
     select.parentElement.title = select.disabled ? 'Wait for the answer to finish to change the AI' : 'Which AI answers in this chat';
+    // The AI's model may have changed in Settings: offer Persistent only while it is GPT-6.3 Astra.
+    showThinking(session?.thinking || state.draft.thinking, session?.provider || state.draft.provider);
     refreshUsage();
   }
 
@@ -5117,20 +5314,28 @@
     const provider = event.target.value;
     const session = active();
     // Only this chat changes AI (or the next new chat); the default is set in Settings → AI.
+    const thinking = thinkingFor(provider);
     if (!session || session.status === 'ended' || session.status === 'error') {
       state.draft.provider = provider;
       if (!session) chooseDraftProvider(provider);
+      state.draft.thinking = thinking;
+      if (session) session.thinking = thinking;
+      showThinking(thinking, provider);
       refreshUsage();
       return;
     }
     $('ai-select').disabled = true;
-    const result = await window.desk.switchProvider(session.id, provider);
+    const result = await window.desk.switchProvider(session.id, provider, thinking);
     if (!result?.ok) {
       showToast(`Could not change the AI: ${result?.error || 'unknown error'}`);
       renderAiSelect();
       return;
     }
+    session.thinking = thinking;
+    state.draft.thinking = thinking;
+    if (active() === session) showThinking(thinking, provider);
     session.provider = result.provider;
+    rememberLastProvider(result.provider);
     session.model = '';
     // Between GPT and Claude the chat goes on as the other engine's own chat: its id comes with its first event.
     session.store = result.store ?? undefined;
@@ -5181,6 +5386,10 @@
     // The field is the one place for the timeout: 10 minutes, Claude Code's own default, until changed here.
     form.elements.apiTimeoutMin.value = state.settings.apiTimeoutMin || 10;
     form.elements.maxThinkingTokens.value = state.settings.maxThinkingTokens || 31999;   // Claude Code's own default
+    form.elements.contextGuard.checked = state.settings.contextGuard !== false;
+    form.elements.readStopChars.value = state.settings.readStopChars || 120000;
+    form.elements.thinkingStopChars.value = state.settings.thinkingStopChars || 64000;
+    $('context-guard-fields').disabled = !form.elements.contextGuard.checked;
     showStorage();
     window.desk.loginItem().then((on) => { form.elements.openAtLogin.checked = !!on; });
     renderThemes();
@@ -5200,6 +5409,18 @@
     page.classList.add('page-enter');
   }
 
+  // Settings tabs that scroll: a fade at the top once scrolled down, and above the buttons while more is below
+  // (.scrolled-top, .more-below; style.css).
+  function markScroll(panel) {
+    panel.classList.toggle('scrolled-top', panel.scrollTop > 1);
+    panel.classList.toggle('more-below', panel.scrollTop + panel.clientHeight < panel.scrollHeight - 1);
+  }
+  const scrollMarks = new ResizeObserver((entries) => { for (const entry of entries) markScroll(entry.target.closest('.tab-panel')); });
+  for (const panel of document.querySelectorAll('#settings-dialog .tab-panel')) {
+    panel.addEventListener('scroll', () => markScroll(panel), { passive: true });
+    scrollMarks.observe(panel);
+    for (const child of panel.children) scrollMarks.observe(child);
+  }
   function showTab(name) {
     for (const tab of document.querySelectorAll('.tab')) tab.classList.toggle('active', tab.dataset.tab === name);
     for (const panel of document.querySelectorAll('.tab-panel')) showPage(panel, panel.dataset.panel === name);
@@ -5209,6 +5430,7 @@
     if (name === 'plugins') renderPlugins();
     if (name === 'licenses') renderLicenses();
     if (name === 'notifications') renderNotifications();
+    requestAnimationFrame(() => { for (const panel of document.querySelectorAll('#settings-dialog .tab-panel')) markScroll(panel); });
     // What is already known shows at once; reading the plans again (Claude Code's /usage) can take many seconds,
     // and refreshUsage redraws the tab when it is done.
     if (name === 'usage') {
@@ -5836,12 +6058,29 @@
   sortable($('ai-list'), (ids) => window.desk.orderProviders(ids));
   sortable($('multi-list'), (ids) => window.desk.orderMultis(ids));
 
+  $('use-last-model').onchange = async (event) => {
+    state.settings.useLastModel = await window.desk.setUseLastModel(event.target.checked);
+    if (!active() && !chosenDraftProvider()) {
+      state.draft.provider = newChatProvider();
+      state.draft.thinking = thinkingFor(state.draft.provider);
+      renderAiSelect();
+    }
+  };
   function renderAiList() {
+    $('use-last-model').checked = !!state.settings.useLastModel;
+    requestAnimationFrame(alignAccountActions);       // widths are 0 while the tab is hidden
+    // The accounts as last seen, at once: asking Claude Code and Codex takes a moment, and the tab jumped when the
+    // Anthropic card appeared and Codex's "Not signed in" turned into the signed-in row.
+    const claude = knownAccount('claude');
+    if (claude) applyClaudeAccount(claude);
+    const codex = knownAccount('codex');
+    if (codex && !codexAccountBusy && !codexAccountState.loggedIn && !codexAccountState.pending) renderCodexAccount(codex);
     $('ai-list').replaceChildren(...state.settings.providers.map((p) => aiCard(p)));
     updateMultiTab();
     showClaudeAccount();
     showCodexAccount();
   }
+
 
   // ChatGPT sign-in is owned by the bundled Codex process, including its localhost
   // callback. The renderer receives account metadata only, never OAuth URLs or tokens.
@@ -5867,19 +6106,33 @@
     renderMultiList();
     renderAiSelect();
   }
+  // The last status read for an account (signed in, email, plan), kept on this computer for the next start.
+  const knownAccount = (name) => {
+    try { return JSON.parse(localStorage.getItem(`account:${name}`) || 'null'); } catch { return null; }
+  };
+  const rememberAccount = (name, status) => {
+    try { localStorage.setItem(`account:${name}`, JSON.stringify({ loggedIn: !!status.loggedIn, email: status.email || '', plan: status.plan || '' })); } catch { /* not kept */ }
+  };
+  // "Signed in · email" and the plan in a column of its own width, so both accounts' emails end at the same place.
+  function showSignedIn(label, status) {
+    const plan = el('span', 'account-plan');
+    plan.textContent = status.plan ? `· ${status.plan}` : '';
+    label.replaceChildren([window.i18n.t('Signed in'), status.email].filter(Boolean).join(' · '), plan);
+  }
   function renderCodexAccount(status = codexAccountState) {
     codexAccountState = status;
     const label = $('codex-account-state');
     label.classList.toggle('on', !!status.loggedIn);
-    label.textContent = status.loggedIn
-      ? [window.i18n.t('Signed in'), status.email, status.plan].filter(Boolean).join(' · ')
-      : window.i18n.t(status.pending ? 'Complete sign-in in your browser…' : 'Not signed in');
+    if (!status.pending && !status.error) rememberAccount('codex', status);
+    if (status.loggedIn) showSignedIn(label, status);
+    else label.textContent = window.i18n.t(status.pending ? 'Complete sign-in in your browser…' : 'Not signed in');
     $('codex-signin').hidden = !!status.loggedIn || !!status.pending;
     $('codex-signout').hidden = !status.loggedIn;
     $('codex-cancel').hidden = !status.pending;
     $('codex-add-ai').hidden = !status.loggedIn;
     for (const id of ['codex-signin', 'codex-signout', 'codex-cancel', 'codex-add-ai']) $(id).disabled = codexAccountBusy || codexModelsSaving;
     if (!status.loggedIn) closeCodexModels();
+    alignAccountActions();
     $('codex-account-error').hidden = !status.error;
     $('codex-account-error').textContent = status.error ? window.i18n.t(status.error) : '';
   }
@@ -5928,7 +6181,7 @@
     if (revision !== codexModelsRevision || !codexAccountState.loggedIn) return;
     if (!Array.isArray(models)) return list.replaceChildren(el('span', 'error', escapeHtml(window.i18n.t(models.error || 'Could not get the model list from Codex.'))));
     if (!models.length) return list.replaceChildren(el('span', 'hint', escapeHtml(window.i18n.t('Codex did not offer any models for this account.'))));
-    const taken = new Set(state.settings.providers.filter(p => p.format === 'codex').map(p => p.model));
+    const taken = new Set(state.settings.providers.filter(p => p.format === 'codex').map(p => p.contextWindow === LONG_WINDOW ? `${p.model}@828k` : p.model));
     // Models that already have an AI stay in the list, ticked, greyed and marked "(added)", as in the Claude list.
     list.replaceChildren(...models.map(model => {
       const label = el('label', 'claude-model');
@@ -5938,7 +6191,7 @@
       check.checked = check.disabled = taken.has(model.value);
       check.onchange = () => { $('codex-models-add').disabled = !list.querySelector('input:checked:not(:disabled)'); };
       label.title = model.description || model.value;
-      label.append(check, el('span', 'claude-model-name', escapeHtml(model.name)), ...addedMark(check),
+      label.append(check, el('span', 'claude-model-name', escapeHtml(model.name)), ...(model.window ? [windowHelp(model)] : []), ...addedMark(check),
         el('span', 'claude-model-detail', escapeHtml([model.isDefault && window.i18n.t('Default'), model.description].filter(Boolean).join(' · '))));
       return label;
     }));
@@ -5975,14 +6228,38 @@
   // terminal (main.js notices it) or anywhere else with the same config. There is no sign-in button here: Model Loom
   // only asks Claude Code whether someone is signed in, and offers the account's models as AIs.
   async function showClaudeAccount() {
-    const status = await window.desk.claudeAccount.status().catch(() => ({ loggedIn: false }));
+    const status = await window.desk.claudeAccount.status().catch(() => null);
+    if (status) rememberAccount('claude', status);
+    applyClaudeAccount(status || { loggedIn: false });
+  }
+  // Both accounts' buttons take the width of the wider set (Copy command vs Sign in with ChatGPT), so their
+  // "Not signed in" / "Signed in · …" texts end at the same place.
+  function alignAccountActions() {
+    const sets = [...document.querySelectorAll('.claude-account-actions')];
+    for (const set of sets) set.style.minWidth = '';
+    const widest = Math.max(...sets.map((set) => set.offsetWidth));
+    if (widest > 0) for (const set of sets) set.style.minWidth = `${widest}px`;
+  }
+  // The card is always there (no jump when the answer comes): signed in it offers Add models… and Sign out, else
+  // Copy command, which puts `claude auth login` on the clipboard for the terminal panel.
+  function applyClaudeAccount(status) {
     state.claudeSignedIn = !!status.loggedIn;
-    $('claude-account').hidden = !status.loggedIn;
-    if (status.loggedIn) {
-      $('claude-account-state').textContent = `${window.i18n.t('Account added')}${status.email ? `: ${status.email}` : ''}${status.plan ? ` · ${status.plan}` : ''}`;
-    }
+    const label = $('claude-account-state');
+    label.classList.toggle('on', !!status.loggedIn);
+    if (status.loggedIn) showSignedIn(label, status);
+    else label.textContent = window.i18n.t('Not signed in');
+    $('claude-copy-login').hidden = !!status.loggedIn;
+    $('claude-add-ai').hidden = !status.loggedIn;
+    $('claude-signout').hidden = !status.loggedIn;
+    if (!status.loggedIn) $('claude-models').hidden = true;
+    alignAccountActions();
     updateAiSetup();
   }
+  $('claude-copy-login').onclick = async () => {
+    const command = await window.desk.claudeAccount.copyLogin().catch(() => '');
+    if (command) showToast(window.i18n.t('Command copied. Paste it in the terminal panel and press Enter.'), { kind: 'note' });
+    else showToast(window.i18n.t('Could not copy the command.'), { kind: 'warning' });
+  };
   window.desk.claudeAccount.onCreditsOnly((marks) => {
     if (!state.settings) return;
     state.settings.creditsOnlyModels = marks;
@@ -5993,7 +6270,8 @@
     if (state.settings) state.settings.creditsOnlyModels = {};
     renderAiSelect();
     updateAiSetup();
-    if ($('settings-dialog').open) showClaudeAccount();
+    rememberAccount('claude', status);
+    applyClaudeAccount(status);
     showToast(`Anthropic account added${status.email ? `: ${status.email}` : ''}. Add its models in Settings → AI.`, { kind: 'note', ms: 9000 });
   });
   // Signed out (claude auth logout in the terminal, or Sign out here): the account block goes, and its plan's limits
@@ -6003,8 +6281,8 @@
     state.claudeSignedIn = false;
     if (result.settings) state.settings = result.settings;
     if (!canChat(state.draft.provider)) state.draft.provider = state.settings.activeProvider;
-    $('claude-account').hidden = true;
-    $('claude-models').hidden = true;
+    rememberAccount('claude', { loggedIn: false });
+    applyClaudeAccount({ loggedIn: false });
     if ($('settings-dialog').open) renderAiList();
     renderAiSelect();
     updateAiSetup();
@@ -6103,6 +6381,39 @@
   const LOOM_MODES = [['weave', 'Weave', WEAVE_TEXT], ['split', 'Split', SPLIT_TEXT]];
   // Loom (Weave, Split) is not ready: hidden from the role menu, code kept. Set true to show it again.
   const LOOM_VISIBLE = false;
+
+  // The (?) after a Multi AI's name in Settings → Multi AI: on hover, each AI of the team with its roles (names only)
+  // and where it answers from, its model. The note is fixed to the window: the list would clip it.
+  function teamHelp(multi) {
+    const help = el('span', 'model-help team-help');
+    help.tabIndex = 0;
+    help.setAttribute('aria-label', window.i18n.t('The AIs of this team and their roles'));
+    const note = el('span', 'model-help-note team-help-note');
+    for (const member of multi.members) {
+      const provider = state.settings.providers.find((p) => p.id === member.provider);
+      const item = el('span', 'team-help-member');
+      const roles = [...(member.roles || []).map((id) => memberRoleLabel(id, member.planMode)), ...(member.custom ? ['Custom'] : [])];
+      item.append(el('span', 'team-help-name', `<b>${escapeHtml(providerName(member.provider) || member.provider)}</b>${roles.length ? ` – ${escapeHtml(roles.join(', '))}` : ''}`));
+      if (provider) item.append(el('span', 'team-help-source', escapeHtml([aiSource(provider), provider.model].filter(Boolean).join(' · '))));
+      if (member.rules?.length) item.append(el('span', 'team-help-source', escapeHtml(`${member.rules.length} ${member.rules.length === 1 ? 'rule' : 'rules'}`)));
+      note.append(item);
+    }
+    help.append(el('span', 'model-help-mark', '?'), note);
+    // Under the mark, or above it when the window ends first; inside the window sideways.
+    const place = () => {
+      const mark = help.getBoundingClientRect();
+      const width = Math.min(380, window.innerWidth - 16);
+      note.style.width = `${width}px`;
+      note.style.left = `${Math.max(8, Math.min(mark.left - 8, window.innerWidth - width - 8))}px`;
+      note.style.top = `${mark.bottom + 6}px`;
+      note.style.maxHeight = '';
+      const height = note.offsetHeight;
+      if (mark.bottom + 6 + height > window.innerHeight - 8 && mark.top - 6 - height >= 8) note.style.top = `${mark.top - 6 - height}px`;
+    };
+    help.addEventListener('mouseenter', () => requestAnimationFrame(place));
+    help.addEventListener('focus', () => requestAnimationFrame(place));
+    return help;
+  }
 
   // One card per Multi AI: its name, then every AI with a checkbox (in the team) and its roles: a menu of
   // checkboxes with Custom at the end, which opens a field for the AI's own rules.
@@ -6392,8 +6703,9 @@
     fill();
 
     card.querySelector('.ai-summary-name').textContent = multi.name || '';
-    card.querySelector('.ai-summary-detail').textContent = (multi.members || [])
-      .map((m) => `${providerName(m.provider)}: ${[...m.roles.map((id) => memberRoleLabel(id, m.planMode)), ...(m.custom ? ['Custom'] : []), ...(m.rules?.length ? [`${m.rules.length} ${m.rules.length === 1 ? 'rule' : 'rules'}`] : [])].join(', ')}`).join(' · ');
+    if (multi.members?.length) card.querySelector('.ai-summary-name').append(' ', teamHelp(multi));
+    // Only the team's AIs here: their roles are in the (?) note.
+    card.querySelector('.ai-summary-detail').textContent = (multi.members || []).map((m) => providerName(m.provider) || m.provider).join(' · ');
     const expand = (open) => card.classList.toggle('collapsed', !open);
     expand(editor);
     card.dataset.id = multi.id || '';
@@ -6626,6 +6938,9 @@
   $('settings-form').elements.trimColdHistory.onchange = (event) => {
     $('settings-form').elements.viewHistoricalImages.disabled = !event.target.checked;
   };
+  $('settings-form').elements.contextGuard.onchange = (event) => {
+    $('context-guard-fields').disabled = !event.target.checked;
+  };
 
   $('save-settings').onclick = async (event) => {
     event.preventDefault();
@@ -6651,6 +6966,18 @@
       return;
     }
     next.maxThinkingTokens = Math.round(thinkingTokens);
+    next.contextGuard = form.elements.contextGuard.checked;
+    const readStop = Number(form.elements.readStopChars.value);
+    const thinkingStop = Number(form.elements.thinkingStopChars.value);
+    const guardError = !(readStop >= 10000 && readStop <= 2000000) ? 'Pause after reads: from 10000 to 2000000 characters.'
+      : !(thinkingStop >= 4000 && thinkingStop <= 1000000) ? 'Thinking limit: from 4000 to 1000000 characters.' : '';
+    if (guardError) {
+      $('settings-error').textContent = window.i18n.t(guardError);
+      $('settings-error').hidden = false;
+      return;
+    }
+    next.readStopChars = Math.round(readStop);
+    next.thinkingStopChars = Math.round(thinkingStop);
     next.envText = next.envText.replace(/^\s*MAX_THINKING_TOKENS\s*=.*(\n|$)/m, '').trim();
     next.envText = next.envText.replace(/^\s*API_TIMEOUT_MS\s*=.*(\n|$)/m, '').trim();
     const result = await window.desk.saveSettings(next);
@@ -6788,47 +7115,75 @@
   $('chats-browser-delete').onclick = () => deleteBrowserChats(browser.chats.filter((chat) => browser.picked.has(chat.id)).map((chat) => chat.id));
 
   // Browse → right click → Preview: the chat's messages, read only, in a window the size of Settings.
+  // From Search (open given): Go to instead of Delete, and with a query it scrolls to the first message that has it.
   let previewing = null;
-  async function previewChat(chat) {
+  let previewGo = null;
+  async function previewChat(chat, { query = '', open = null } = {}) {
     previewing = chat;
+    previewGo = open;
+    $('chat-preview-delete').hidden = !!open;
+    $('chat-preview-open').hidden = !open;
     const info = (state.history || []).find((item) => item.sessionId === chat.id);
     $('chat-preview-title').textContent = chatName(info?.customTitle || info?.firstPrompt || info?.summary || chat.title || chat.id.slice(0, 8), 120);
-    $('chat-preview-info').textContent = [info?.cwd || chat.cwd, chat.modified ? new Date(chat.modified).toLocaleString() : '', megabytes(chat.bytes)].filter(Boolean).join(' · ');
+    $('chat-preview-info').textContent = [info?.cwd || chat.cwd, chat.modified ? new Date(chat.modified).toLocaleString() : '', chat.bytes ? megabytes(chat.bytes) : ''].filter(Boolean).join(' · ');
     const view = $('chat-preview-messages');
     view.replaceChildren(el('div', 'chats-browser-empty', '…'));
     $('chat-preview').showModal();
+    // Drawn by the chat's own renderer (loadHistoryInto) into a chat state of its own, not kept among the open chats.
     const messages = await window.desk.historyMessages(chat.id, info?.cwd || chat.cwd, info ? info.store : chat.store).catch(() => []);
     if (previewing !== chat) return;
-    view.replaceChildren();
-    const textOf = (content) => (typeof content === 'string' ? content
-      : (content || []).filter((b) => b.type === 'text' && b.text).map((b) => b.text).join('\n\n'));
-    for (const entry of messages) {
-      if (entry.parent_tool_use_id) continue;
-      const content = entry.message?.content;
-      if (entry.type === 'user') {
-        const text = withoutInterrupted(textOf(content)).trim();
-        if (!text) continue;
-        const row = el('div', 'msg user');
-        const bubble = el('div', 'bubble');
-        bubble.append(el('div', 'bubble-text', renderMarkdown(text)));
-        row.append(bubble);
-        view.append(row);
-      } else if (entry.type === 'assistant') {
-        let group = view.lastElementChild;
-        if (!group?.classList.contains('assistant')) view.append(group = el('div', 'msg assistant'));
-        for (const block of content || []) {
-          if (block.type === 'text' && block.text) group.append(el('div', 'text', renderMarkdown(block.text)));
-          else if (block.type === 'tool_use') group.append(el('div', 'chat-preview-tool', escapeHtml(`⚙ ${block.name}`)));
-        }
-      } else if (entry.type === 'notice' && entry.notice?.text) {
-        view.append(el('div', 'divider failed', escapeHtml(entry.notice.text)));
-      }
+    const session = sessionState(`preview:${chat.id}`, { cwd: info?.cwd || chat.cwd, title: chat.title });
+    Object.assign(session, { preview: true, store: info ? info.store : chat.store, status: 'idle' });
+    view.replaceChildren(session.view);
+    try {
+      await loadHistoryInto(session, chat.id, messages);
+    } catch (error) {
+      console.error('chat preview', error);
     }
-    if (!view.childElementCount) view.append(el('div', 'chats-browser-empty', escapeHtml(window.i18n.t('No messages'))));
+    if (previewing !== chat) return;
+    if (!chatMessages(session).length) view.replaceChildren(el('div', 'chats-browser-empty', escapeHtml(window.i18n.t('No messages'))));
     view.scrollTop = 0;
+    const needle = query.trim().toLowerCase();
+    const found = needle && findInChat(session, needle);
+    if (found) {
+      const marks = markText(found.step || found.node, needle);
+      (marks[0] || found.step || found.node).scrollIntoView({ block: 'center' });
+      found.node.classList.add('chapter-flash');
+    }
   }
-  $('chat-preview').onclose = () => { previewing = null; };
+  // Wraps each place the (lower case) needle is in a node's text in <mark>; the marks, in order.
+  function markText(root, needle) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    const marks = [];
+    for (const node of nodes) {
+      const value = node.nodeValue;
+      const lower = value.toLowerCase();
+      let at = lower.indexOf(needle);
+      if (at < 0) continue;
+      const parts = document.createDocumentFragment();
+      let from = 0;
+      for (; at >= 0; at = lower.indexOf(needle, from)) {
+        parts.append(value.slice(from, at));
+        const mark = el('mark', 'search-mark');
+        mark.textContent = value.slice(at, at + needle.length);
+        parts.append(mark);
+        marks.push(mark);
+        from = at + needle.length;
+      }
+      parts.append(value.slice(from));
+      node.replaceWith(parts);
+    }
+    return marks;
+  }
+  $('chat-preview').onclose = () => { previewing = null; previewGo = null; };
   $('chat-preview-close').onclick = () => $('chat-preview').close();
+  $('chat-preview-open').onclick = () => {
+    const go = previewGo;
+    $('chat-preview').close();
+    go?.();
+  };
   $('chat-preview-delete').onclick = async () => {
     if (previewing && await deleteBrowserChats([previewing.id])) $('chat-preview').close();
   };
@@ -7090,8 +7445,8 @@
     state.pinned = new Set(settings.pinned || []);
     state.unread = new Set(settings.unread || []);
     state.draft.mode = settings.permissionMode || 'default';
-    state.draft.thinking = settings.thinking || 'high';
-    state.draft.provider = chosenDraftProvider() || settings.activeProvider;
+    state.draft.provider = chosenDraftProvider() || newChatProvider();
+    state.draft.thinking = thinkingFor(state.draft.provider);
     showServer();
     updateMultiTab();
     if (settings.lastFolder) await setDraftFolder(settings.lastFolder);

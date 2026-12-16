@@ -11,7 +11,7 @@ import { COMPACT_SHARE_HEADER } from './relay-compact.js';
 import { chatModelProblem, mediaKind, modelListing, openaiBaseUrl } from './openai.js';
 import { pacedBaseUrl, requestsToday, setPaceStore } from './pace.js';
 import { copyLegacyData, migrateLegacyKeys } from './migrate.js';
-import { AgentSession, claudeBinaryName } from './sessions.js';
+import { AgentSession, claudeBinaryName, persistentThinking } from './sessions.js';
 import { CodexAccount, codexAccountEnv } from './codex-account.js';
 import { CodexHistory, isCodexChat } from './codex-history.js';
 import { codexQueryFactory } from './codex-query.js';
@@ -19,10 +19,12 @@ import { sweepCopies } from './multi-weave-copy.js';
 import { skillCatalog } from './codex-tools.js';
 import { CodexUsage } from './codex-usage.js';
 import { activeChain, compressFile, readChat, TOO_LONG } from './compress.js';
+import { ChatTextIndex, findInTexts } from './chat-search.js';
 import { historyDetailsServer, recallHistory } from './history-recall.js';
 import { recentTalk } from './multi-panel.js';
 import { historyImageServer } from './history-images.js';
 import { coalesce } from './coalesce.js';
+import { listedChatFolder } from './chat-folder.js';
 import { lineTimes } from './line-times.js';
 import { withNotices } from './chat-notices.js';
 import { claudeEntries, codexItems, findRollout, historyTokens, rolloutMessages, writeClaudeChat } from './transcript.js';
@@ -30,7 +32,7 @@ import { activeSessionFor, continueChat, conversationFor, prepareCodexItems, vis
 import { coldHistory, fitChat, fitChatInPlace, isContextOverflow, restoreCompactedHistory, trimChatFile } from './context-compression.js';
 import { deferredSession } from './deferred-session.js';
 import {
-  addCodexModels, buildEnv, chatProviderId, firstChatProvider, knownProvider, reorder, limitEnv, limitsPrompt, loadSettings, multiById, parseEnvText, providerById, pruneMultis, saveSettings, thinkingCapOf, upsertMulti, upsertProvider, withProvider,
+  addCodexModels, buildEnv, chatProviderId, firstChatProvider, knownProvider, reorder, limitEnv, limitsPrompt, loadSettings, multiById, parseEnvText, providerById, pruneMultis, saveSettings, thinkingCapOf, growthLimitsOf, upsertMulti, upsertProvider, withProvider,
 } from './settings.js';
 import { CUSTOM_TEMPLATE, markedProcessesSync, MultiTeam, noScreenshots, ROLES, ruleFits } from './multi.js';
 import { ImageTool } from './images.js';
@@ -82,8 +84,8 @@ function getComputer() {
     cursor: new ComputerUseCursor(),
     notice: new ComputerUseNotice({ text: () => {
       const text = computerTexts(settings?.language);
-      return { message: text.notice, stop: `${text.stop}: ${computerStopLabel}`, language: text.language };
-    } }),
+      return { message: text.notice, stop: text.stop, shortcut: computerStopLabel, language: text.language };
+    }, stop: stopComputerUse }),
     activeChanged: () => updateTray(),
     saved: {
       load: () => fs.existsSync(grantsFile) ? JSON.parse(fs.readFileSync(grantsFile, 'utf8')) : {},
@@ -308,7 +310,10 @@ ipcMain.handle('settings:get', () => ({ settings }));
 
 // Max thinking applies at once: open chats get their AI's cap (its own, else the general one) for the next reply.
 function applyMaxThinking() {
-  for (const session of sessions.values()) session.setMaxThinking?.(thinkingCapOf(settings, providerById(settings, session.aiId)));
+  for (const session of sessions.values()) {
+    session.setMaxThinking?.(thinkingCapOf(settings, providerById(settings, session.aiId)));
+    session.setGrowthLimits?.(growthLimitsOf(settings));
+  }
 }
 
 ipcMain.handle('settings:save', (_event, next) => {
@@ -316,7 +321,7 @@ ipcMain.handle('settings:save', (_event, next) => {
   if (invalid.length) return { ok: false, error: `Environment variables: line ${invalid.join(', ')} is not KEY=VALUE.` };
   try {
     // Folders are chosen on the new-chat screen, not in this dialog; keep them.
-    settings = saveSettings({ ...next, multis: settings.multis, environments: settings.environments, envPresets: settings.envPresets, lastFolder: settings.lastFolder, recentFolders: settings.recentFolders, folderAdded: settings.folderAdded, always: settings.always, externalContext: settings.externalContext, chatProviders: settings.chatProviders, chatContinuations: settings.chatContinuations, recallSources: settings.recallSources, teamChats: settings.teamChats, teamChatsBackfilled: settings.teamChatsBackfilled, pinned: settings.pinned, pinnedFolders: settings.pinnedFolders, unread: settings.unread, thinking: settings.thinking, providers: settings.providers, activeProvider: settings.activeProvider, autoUserSkillsOff: settings.autoUserSkillsOff, autoNextStep: settings.autoNextStep, newSkillsInClaude: settings.newSkillsInClaude, hourlyLimits: settings.hourlyLimits });
+    settings = saveSettings({ ...next, multis: settings.multis, environments: settings.environments, envPresets: settings.envPresets, lastFolder: settings.lastFolder, recentFolders: settings.recentFolders, folderAdded: settings.folderAdded, always: settings.always, externalContext: settings.externalContext, chatProviders: settings.chatProviders, chatContinuations: settings.chatContinuations, recallSources: settings.recallSources, teamChats: settings.teamChats, teamChatsBackfilled: settings.teamChatsBackfilled, pinned: settings.pinned, pinnedFolders: settings.pinnedFolders, unread: settings.unread, thinking: settings.thinking, thinkingByProvider: settings.thinkingByProvider, providers: settings.providers, activeProvider: settings.activeProvider, autoUserSkillsOff: settings.autoUserSkillsOff, autoNextStep: settings.autoNextStep, newSkillsInClaude: settings.newSkillsInClaude, hourlyLimits: settings.hourlyLimits, useLastModel: settings.useLastModel });
     tray?.setContextMenu(trayMenu());       // in the language just chosen
     applyMaxThinking();
     updateKeepAwake();
@@ -474,7 +479,7 @@ async function providerRun(providerId, store, folder, seed) {
     if (settings.isolateConfig && !env.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = appConfigDir();
     return { env, model: ai.model, limits: ai.limits || {}, contextInfo: { contextSource: 'native' },
       refreshContextLimits: async () => ({ contextInfo: { contextSource: 'native' }, env: {} }),
-      queryFactory: codexQueryFactory({ client: getCodexRuntime(), history: getCodexHistory(), compactPercent: ai.limits?.compactPercent || 80, seed }) };
+      queryFactory: codexQueryFactory({ client: getCodexRuntime(), history: getCodexHistory(), compactPercent: ai.limits?.compactPercent || 80, contextWindow: ai.contextWindow, seed }) };
   }
   const env = { ...agentEnv(providerId), DISABLE_AUTO_COMPACT: '1' };
   if (folder) Object.assign(env, folderVars(folder));
@@ -619,8 +624,9 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
     resume = prepared.resume;
     store = prepared.store;
     seed = prepared.seed;
+    // A compression goes on in the same chat, as in Claude: the compressed session takes the original's place.
     if (prepared.changed) carried = { from: original, store: originalStore, cwd: folder,
-      continuous: prepared.continuous || !!settings.chatContinuations?.[conversationFor(settings.chatContinuations, original)] };
+      continuous: forceCompression || prepared.continuous || !!settings.chatContinuations?.[conversationFor(settings.chatContinuations, original)] };
     if (!recallSource && prepared.recall) recallSource = { sessionId: original, store: isCodexChat(original) ? 'codex' : originalStore ?? null, cwd: folder };
   }
   const { env, model, limits, contextInfo, refreshContextLimits, queryFactory } = await providerRun(chosen?.id, resume ? store : undefined, folder, seed);
@@ -807,10 +813,12 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
     cwd: folder,
     env,
     model,
+    persistent: persistentThinking(chosen?.format, model),
     permissionMode: permissionMode || settings.permissionMode,
     thinking: thinking || settings.thinking,
     fixedThinking: team?.lead.thinking,
     maxThinking: Number(env.MODEL_LOOM_MAX_THINKING) || thinkingCapOf(settings, chosen),
+    growthLimits: growthLimitsOf(settings),
     tools: settings.leanTools !== false ? roleTools(team?.lead, { lead: true, delegatedCode: leadDrop.includes('Bash'), agents: nativeAgents || external.some(item => item.kind === 'agent') }).filter(name => !leadDrop.includes(name)) : undefined,
     disallowedTools: [...leadDrop, ...outsideBrowsers],
     resume,
@@ -837,14 +845,8 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
         }
         if (carried && !carried.done && event.session_id && event.session_id !== carried.from) {
           carried.done = true;
-          if (carried.continuous) {
-            const chatContinuations = continueChat(settings.chatContinuations, carried.from, event.session_id);
-            settings = saveSettings({ ...settings, chatContinuations,
-              pinned: (settings.pinned || []).map(id => id === carried.from ? event.session_id : id),
-              unread: (settings.unread || []).map(id => id === carried.from ? event.session_id : id),
-            });
-            send('history:changed');
-          } else archiveChat(carried.from, carried.store, carried.cwd).then(() => send('history:changed'));
+          if (carried.continuous) linkContinuation(carried.from, event.session_id);
+          else archiveChat(carried.from, carried.store, carried.cwd).then(() => send('history:changed'));
         }
       }
       if (event.type === 'system' && event.subtype === 'init') event = { ...event, store: session.store ?? null,
@@ -1313,6 +1315,17 @@ function countSpent(session, event) {
     session.interrupt().catch(() => {});
   }
 }
+// `to` continues the chat `from`: the list shows one chat, under `from`'s conversation, pinned and unread as it was.
+function linkContinuation(from, to) {
+  const chatContinuations = continueChat(settings.chatContinuations, from, to);
+  if (chatContinuations === settings.chatContinuations) return;
+  settings = saveSettings({ ...settings, chatContinuations,
+    pinned: (settings.pinned || []).map(id => id === from ? to : id),
+    unread: (settings.unread || []).map(id => id === from ? to : id),
+  });
+  send('history:changed');
+}
+
 function publishChatIdentity(session) {
   if (!session.deferred && session.sdkSessionId) send('session:event', { id: session.id, event: {
     type: 'system', subtype: 'chat_replaced', session_id: session.sdkSessionId, store: session.store ?? null,
@@ -1331,6 +1344,14 @@ async function compressRunningChat(id, session, signal, { onProgress } = {}) {
   const next = await createAgent({ id, cwd: session.cwd, provider: session.provider, resume: session.sdkSessionId,
     store: session.store, permissionMode: session.permissionMode, thinking: session.thinking, forceCompression: true, contextWindow, historyWindow, signal, onProgress });
   if (signal.aborted || sessions.get(id) !== session) { next.close(); throw new Error('Context preparation cancelled.'); }
+  // The compressed session is the same chat at once, not when its engine first reports (that waits for the next
+  // message): the list shows one chat, and the chat keeps its AI after a restart.
+  const from = session.sdkSessionId;
+  if (next.sdkSessionId && from && next.sdkSessionId !== from) {
+    rememberChatProvider(next.sdkSessionId, next.provider);
+    linkContinuation(from, next.sdkSessionId);
+    next.conversationId = conversationFor(settings.chatContinuations, next.sdkSessionId);
+  }
   sessions.set(id, next);
   session.close();
   if (next.pendingInit) { next.emit(next.pendingInit); next.pendingInit = null; }
@@ -1523,8 +1544,13 @@ ipcMain.handle('session:mode', (_event, { id, mode }) => {
   return session.setPermissionMode(mode);
 });
 ipcMain.handle('session:thinking', (_event, { id, level }) => sessions.get(id)?.setThinking(level));
-ipcMain.handle('settings:thinking', (_event, { level }) => {
-  settings = saveSettings({ ...settings, thinking: level });
+// Each AI keeps its own last Thinking level, restored when a chat switches to it. `thinking` is the default for an
+// AI with no level of its own: a choice made for one AI must not become another AI's level, so it changes only
+// when no AI is known.
+ipcMain.handle('settings:thinking', (_event, { level, provider }) => {
+  settings = saveSettings(provider
+    ? { ...settings, thinkingByProvider: { ...(settings.thinkingByProvider || {}), [provider]: level } }
+    : { ...settings, thinking: level });
 });
 
 // A finished answer's "Next step: /command" runs by itself, up to `max` steps in a row: 3 unless a project
@@ -1755,6 +1781,10 @@ function notifyComputerApproval(name) {
   if (prefs.when !== 'always' && window && !window.isDestroyed() && window.isFocused()) return;
   showNotification({ title: 'Computer Use', body: computerTexts(settings?.language).allow(name) });
 }
+ipcMain.handle('settings:use-last-model', (_event, { on }) => {
+  settings = saveSettings({ ...settings, useLastModel: !!on });
+  return settings.useLastModel;
+});
 ipcMain.handle('settings:hourly-limits', (_event, { on }) => {
   settings = saveSettings({ ...settings, hourlyLimits: !!on });
   return settings.hourlyLimits;
@@ -1946,6 +1976,18 @@ const claudeStatus = () => new Promise((resolve) => {
   });
 });
 ipcMain.handle('claude:status', () => claudeStatus());
+// Copy command (Settings → AI, not signed in): just `claude auth login`, for Model Loom's terminal panel, which has
+// Claude Code on its PATH and the chats' config folder (CLAUDE_CONFIG_DIR) set. The sign-in is watched for five
+// minutes wherever it is typed.
+function claudeLoginCommand() {
+  return 'claude auth login';
+}
+ipcMain.handle('claude:copy-login', () => {
+  const command = claudeLoginCommand();
+  clipboard.writeText(command);
+  watchLogin(true);
+  return command;
+});
 // The bundled Codex owns OAuth, callback handling, refresh and native keyring storage.
 // Expose fixed account operations only, never arbitrary RPC or token-bearing responses.
 function getCodexAccount() {
@@ -2386,6 +2428,7 @@ async function listAllChatsOnce() {
   const stores = own ? [own, ''] : [''];
   const seen = new Set();
   const all = [];
+  const folders = [...new Set([...(settings.recentFolders || []), ...(settings.pinnedFolders || [])])];
   const add = (store, info, folder) => {
     if (seen.has(info.sessionId)) return;
     seen.add(info.sessionId);
@@ -2399,7 +2442,7 @@ async function listAllChatsOnce() {
     // The lead's chat may have moved on to a new session since (Claude ↔ Codex): the member folds under that one.
     const lead = settings.teamChats?.[info.sessionId];
     const teamOf = lead ? activeSessionFor(settings.chatContinuations, lead) : undefined;
-    all.push({ ...info, firstPrompt, forkedFrom, teamOf, origin, usedHere, lastModified: time || info.lastModified, cwd: folder, store });
+    all.push({ ...info, firstPrompt, forkedFrom, teamOf, origin, usedHere, lastModified: time || info.lastModified, cwd: listedChatFolder(info.cwd, folder, folders), store });
   };
   // Every project's latest chats are read first: the SDK reads the start and end of each chat file it lists, and a
   // recent folder whose chats this already holds is not read again (coveredFolder).
@@ -2544,6 +2587,46 @@ function findChatFile(store, sessionId) {
   return null;
 }
 
+// Search → Sessions looks inside the chats too: what was written in them, not only their names. The renderer sends
+// the chats it lists; a newer search stops an older one that is still reading files.
+const chatTexts = new ChatTextIndex();
+const chatPaths = new Map();
+let textSearch = 0;
+function chatFileFor(store, cwd, sessionId) {
+  const key = `${store ?? ''}|${sessionId}`;
+  const known = chatPaths.get(key);
+  if (known && fs.existsSync(known)) return known;
+  const configDir = store == null ? agentEnv().CLAUDE_CONFIG_DIR : store;
+  const direct = cwd ? chatFile(configDir, cwd, sessionId) : null;
+  const file = direct && fs.existsSync(direct) ? direct : findChatFile(store == null ? undefined : store, sessionId);
+  if (file) chatPaths.set(key, file);
+  return file;
+}
+ipcMain.handle('chats:search-text', async (_event, { query, chats }) => {
+  const search = ++textSearch;
+  const needle = String(query || '').trim();
+  if (needle.length < 2) return [];
+  const hits = [];
+  for (const { id, store, cwd } of Array.isArray(chats) ? chats : []) {
+    if (search !== textSearch) return null;
+    if (!/^[\w-]+$/.test(id || '')) continue;
+    try {
+      let texts;
+      if (isCodexChat(id)) {
+        const history = getCodexHistory();
+        texts = chatTexts.textsOf(id, `${history.stamp(history.snapshot(id))}|${history.stamp(history.journal(id))}`, () => history.read(id)?.messages);
+      } else {
+        const file = chatFileFor(store, cwd, id);
+        texts = file ? await chatTexts.textsOfFile(file) : [];
+      }
+      const hit = findInTexts(texts, needle);
+      if (hit) hits.push({ id, ...hit });
+    } catch { /* one unreadable chat, not the search */ }
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return search === textSearch ? hits : null;
+});
+
 const archiveChat = (sessionId, store, cwd) => (isCodexChat(sessionId)
   ? Promise.resolve().then(() => getCodexHistory().update(sessionId, { archived: true }))
   : withConfigDir(() => tagSession(sessionId, 'archived', { dir: cwd }), store)).catch(() => {});
@@ -2640,7 +2723,10 @@ async function prepareChatResume({ sessionId, cwd, store, ai, force, modelSwitch
         return { resume: sessionId, store, recall: relayTrims };
       }
       if (needsCompression || trim) {
-        fork = (await withConfigDir(() => forkSession(sessionId, { dir: cwd }), store)).sessionId;
+        // The fork takes the chat's place, so it keeps the chat's name (the SDK would add " (fork)").
+        const info = await withConfigDir(() => getSessionInfo(sessionId, { dir: cwd }), store).catch(() => null);
+        const title = (info?.customTitle || info?.firstPrompt || '').replace(/\s+/g, ' ').trim().slice(0, 200) || undefined;
+        fork = (await withConfigDir(() => forkSession(sessionId, { dir: cwd, title }), store)).sessionId;
         file = findChatFile(store, fork);
       } else if (!targetCodex) return { resume: sessionId, store, recall: relayTrims };
       if (trim && file) {
