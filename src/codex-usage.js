@@ -47,8 +47,8 @@ export function codexUsageReport(data, plan = '') {
 }
 
 export class CodexUsage {
-  constructor({ client, changed = () => {}, now = Date.now, attemptFile = null }) {
-    Object.assign(this, { client, changed, now, attemptFile });
+  constructor({ client, changed = () => {}, now = Date.now, attemptFile = null, settleDelays = [2000, 4000, 8000, 15000, 30000] }) {
+    Object.assign(this, { client, changed, now, attemptFile, settleDelays });
     this.reset();
   }
 
@@ -177,7 +177,13 @@ export class CodexUsage {
       const { outcome } = await client.request('account/rateLimitResetCredit/consume', { idempotencyKey: attempt.key });
       if (!['reset', 'alreadyRedeemed', 'nothingToReset', 'noCredit'].includes(outcome)) throw Error('Unknown reset outcome');
       this.saveAttempt(null);
-      if (this.identity === identity) { this.reset(); await this.read(true); }
+      if (this.identity === identity) {
+        this.reset();
+        const after = await this.read(true);
+        // The quota service may still answer with the old usage for a few seconds after a reset; ask again
+        // until it drops so the tab does not keep 100% until the next message pushes fresh limits.
+        if (outcome === 'reset' && !quotaDropped(report, after)) this.settle(report, identity);
+      }
       this.changed();
       return { ok: true, outcome };
     } catch {
@@ -186,4 +192,25 @@ export class CodexUsage {
       return { ok: false, error: attempt ? 'Could not confirm the reset. Try again to check the same request.' : 'Could not apply the usage limit reset. Please try again.' };
     } finally { this.consuming = false; }
   }
+
+  async settle(before, identity) {
+    const run = this.settling = {};
+    for (const delay of this.settleDelays) {
+      await new Promise(done => setTimeout(done, delay));
+      if (this.settling !== run || this.identity !== identity) return;
+      const previous = JSON.stringify(this.value);
+      const after = await this.read(true);
+      if (this.settling !== run || this.identity !== identity) return;
+      if (JSON.stringify(after) !== previous) this.changed();
+      if (quotaDropped(before, after)) break;
+    }
+    if (this.settling === run) this.settling = null;
+  }
+}
+
+// True when any quota window the reset could clear now reads lower than before it.
+function quotaDropped(before, after) {
+  const old = new Map((before?.windows || []).map(w => [w.sharedWindow, w.percent]));
+  return (after?.windows || []).some(w => old.has(w.sharedWindow) && w.percent < old.get(w.sharedWindow))
+    || !(before?.windows || []).some(w => w.percent > 0);
 }

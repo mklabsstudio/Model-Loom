@@ -1,5 +1,27 @@
 # Model Loom changelog
 
+## 0.3.6
+
+### Fixed
+
+- After you use a Codex usage limit reset, the usage shown refreshes until the new numbers arrive instead of staying at the old percentage.
+- On Windows, the Computer Use frame and notice stay on top of other apps.
+
+## 0.3.5
+
+### Added
+
+- Claude Opus 5.6 and Claude Sonnet 5.6 in the Claude model list (the `opus` and `sonnet` aliases now use them).
+
+### Changed
+
+- Updated Claude Agent SDK to 0.3.355.
+
+### Fixed
+
+- An AI added as Opus, Sonnet, Fable or Haiku takes the new version's name when Claude Code moves it to a newer model. Names you wrote yourself stay.
+- A chat at work stays visible under its folded folder. When it finishes while another chat is open, it gets a Done label and stays in view until you open it.
+
 ## 0.3.4
 
 ### Added

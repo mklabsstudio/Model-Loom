@@ -54,6 +54,7 @@
       'No chats yet': 'Pas encore de chats',
       'Draft': 'Brouillon',
       'Needs action': 'Action requise',
+      'Done': 'Terminé',
       'Pin': 'Épingler',
       'Unpin': 'Désépingler',
       'What should we work on?': 'Sur quoi travaille-t-on ?',

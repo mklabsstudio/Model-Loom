@@ -1,14 +1,14 @@
 # Third-party notices
 
-Model Loom 0.3.4 is licensed under the MIT License (see LICENSE). It ships with the software below. Each part keeps its own license; the license of Model Loom's own code does not cover it.
+Model Loom 0.3.6 is licensed under the MIT License (see LICENSE). It ships with the software below. Each part keeps its own license; the license of Model Loom's own code does not cover it.
 
 ## Claude Agent SDK and Claude Code (Anthropic)
 
 Not open source. © Anthropic PBC. All rights reserved. Use is subject to Anthropic's Commercial Terms of Service and the legal agreements at https://code.claude.com/docs/en/legal-and-compliance. Model Loom installs these packages from npm as they are published and does not modify them. Model Loom is not made, endorsed or supported by Anthropic.
 
-- @anthropic-ai/claude-agent-sdk 0.3.330
-- @anthropic-ai/claude-agent-sdk-darwin-arm64 0.3.330
-- @anthropic-ai/claude-agent-sdk-win32-x64 0.3.330
+- @anthropic-ai/claude-agent-sdk 0.3.355
+- @anthropic-ai/claude-agent-sdk-darwin-arm64 0.3.355
+- @anthropic-ai/claude-agent-sdk-win32-x64 0.3.355
 
 ## Codex CLI (OpenAI)
 

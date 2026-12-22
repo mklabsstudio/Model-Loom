@@ -60,7 +60,9 @@ export class ComputerUseNotice {
         window.webContents.ipc?.on('computer-notice:stop', () => { if (this.visible) this.stop(); });
       }
       window.setFocusable(false);
-      window.setAlwaysOnTop(true, 'floating');
+      // On Windows (Electron 44) the 'floating' level leaves the window not topmost, so the frame and notice
+      // sit behind other apps; 'pop-up-menu' keeps it on top, as for the AI cursor.
+      window.setAlwaysOnTop(true, this.platform === 'win32' ? 'pop-up-menu' : 'floating');
       window.setContentProtection(true);
       if (this.platform === 'darwin') window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
       window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

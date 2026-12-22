@@ -57,6 +57,7 @@
       'No chats yet': 'Brak czatów',
       'Draft': 'Szkic',
       'Needs action': 'Wymaga działania',
+      'Done': 'Gotowe',
       'Pin': 'Przypnij',
       'Unpin': 'Odepnij',
       'What should we work on?': 'Nad czym pracujemy?',

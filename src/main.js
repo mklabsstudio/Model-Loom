@@ -32,7 +32,7 @@ import { activeSessionFor, continueChat, conversationFor, prepareCodexItems, vis
 import { coldHistory, fitChat, fitChatInPlace, isContextOverflow, restoreCompactedHistory, trimChatFile } from './context-compression.js';
 import { deferredSession } from './deferred-session.js';
 import {
-  addCodexModels, buildEnv, chatProviderId, firstChatProvider, knownProvider, reorder, limitEnv, limitsPrompt, loadSettings, multiById, parseEnvText, providerById, pruneMultis, saveSettings, thinkingCapOf, growthLimitsOf, upsertMulti, upsertProvider, withProvider,
+  addCodexModels, buildEnv, chatProviderId, claudeVersionName, firstChatProvider, followsClaudeAlias, knownProvider, renameClaudeAliases, reorder, limitEnv, limitsPrompt, loadSettings, multiById, parseEnvText, providerById, pruneMultis, saveSettings, thinkingCapOf, growthLimitsOf, upsertMulti, upsertProvider, withProvider,
 } from './settings.js';
 import { CUSTOM_TEMPLATE, markedProcessesSync, MultiTeam, noScreenshots, ROLES, ruleFits } from './multi.js';
 import { ImageTool } from './images.js';
@@ -839,6 +839,7 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
         return;
       }
       if (event.type === 'system' && event.subtype === 'init') {
+        noteClaudeVersion(providerById(settings, chosen?.id), event.model);
         rememberChatProvider(event.session_id, session.provider);
         if (recallSource && event.session_id && !settings.recallSources?.[event.session_id]) {
           settings = saveSettings({ ...settings, recallSources: { ...settings.recallSources, [event.session_id]: recallSource } });
@@ -2076,7 +2077,24 @@ function noteCreditsOnly(ai, event) {
 // The models Claude Code offers this account (Default, Opus, Sonnet, Haiku and fixed versions), asked from Claude
 // Code itself, which starts and stops without a message. Kept for ten minutes.
 let claudeModels = null;
-ipcMain.handle('claude:models', async () => {
+function followClaudeAliases(list) {
+  const renamed = renameClaudeAliases(settings, list);
+  if (renamed === settings) return;
+  settings = saveSettings(renamed);
+  send('claude:renamed', settings.providers);
+}
+// A chat that starts names the exact model its alias means now, so the AI's name is right from its first message.
+function noteClaudeVersion(ai, model) {
+  const name = claudeVersionName(model);
+  if (ai && name && followsClaudeAlias(ai)) followClaudeAliases([{ value: ai.model, name }]);
+}
+// At start: at once, and again when Claude Code could not answer (no network yet, a slow disk after an update).
+async function refreshClaudeNames(waits = [15_000, 60_000, 300_000]) {
+  if (!settings.providers.some(followsClaudeAlias)) return;
+  const result = await readClaudeModels();
+  if (!Array.isArray(result) && waits.length) setTimeout(refreshClaudeNames, waits[0], waits.slice(1));
+}
+async function readClaudeModels() {
   if (claudeModels && Date.now() - claudeModels.at < 600_000) return claudeModels.list;
   const abortController = new AbortController();
   let release;
@@ -2096,6 +2114,7 @@ ipcMain.handle('claude:models', async () => {
     const marks = settings.creditsOnlyModels || {};
     for (const m of list) m.credits = !!(marks[m.value] || (m.resolved && marks[m.resolved]));
     claudeModels = { at: Date.now(), list };
+    followClaudeAliases(list);
     return list;
   } catch (error) {
     return { error: error.message };
@@ -2103,7 +2122,8 @@ ipcMain.handle('claude:models', async () => {
     release();
     abortController.abort();
   }
-});
+}
+ipcMain.handle('claude:models', readClaudeModels);
 // The plan limits of the account Claude Code is signed in to: the 5-hour session, the weekly and the per-model
 // windows, as Claude shows them, read through Claude Code's own /usage (Agent SDK). Model Loom never sees the
 // credentials. The SDK marks that call experimental, so when it changes the plan simply shows nothing. Kept for a
@@ -3480,6 +3500,8 @@ if (primary) {
     protocol.handle('desk-media', serveMedia);
     createWindow();
     createTray();
+    // An update can move an alias (opus) to a newer version: ask at every start, so the AI's name shows it.
+    refreshClaudeNames();
     if (['darwin', 'win32'].includes(process.platform) && !globalShortcut.register(computerShortcut, stopComputerUse)) console.warn('Computer Use: emergency shortcut unavailable; use Stop in the chat or tray menu.');
     app.on('activate', showWindow);
   });

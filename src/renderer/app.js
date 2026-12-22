@@ -110,7 +110,7 @@
       navIndex = navHistory.length - 1;
     }
     updateNav();
-    if (state.sessions.has(id)) state.sessions.get(id).unread = false;
+    if (state.sessions.has(id)) Object.assign(state.sessions.get(id), { unread: false, done: false });
     const session = active();
     $('messages').replaceChildren(session ? session.view : startView());
     if (session) relayoutChat();
@@ -286,6 +286,7 @@
     // A new turn may notify again; a limit or an error already told about stands for the turn's end.
     if (status === 'running' && was !== 'waiting') {
       session.notified = '';
+      session.done = false;
       resetDue.delete(session.id);
     }
     if (status === 'waiting' && was !== 'waiting') notify(session, 'action');
@@ -484,13 +485,13 @@
       }
       nodes.push(head);
       const draft = folder && hasFolderDraft(folder);
-      // The chat open now (the last one opened) stays in view under its folded section, as a draft does; it goes when
-      // another chat or a new one is opened, or when the chat is closed (by hand or by Auto-close).
-      const current = closed && entries?.find((entry) => entry.session && entry.session.id === state.activeId && state.sessions.has(entry.session.id));
-      if ((!closed && entries) || draft || current) {
+      // Under a folded section stay in view, as a draft does: the chat open now (until another one is opened or it is
+      // closed), and the chats at work, waiting for the user or finished and not opened yet.
+      const kept = closed ? (entries || []).filter((entry) => entry.session && state.sessions.has(entry.session.id) && staysInView(entry.session)) : [];
+      if ((!closed && entries) || draft || kept.length) {
         const list = el('ul', `list${sub ? ' sub' : ''}`);
         if (draft) list.append(folderDraftRow(folder));
-        if (current) list.append(chatRow(current));
+        for (const entry of kept) list.append(chatRow(entry));
         if (!closed) {
           const limit = limited(key) && expandedSection !== key ? FOLDER_SHOWN : Infinity;
           // An expanded folder marks its first row past the newest ones: "Show less" folds the list up to it.
@@ -512,7 +513,7 @@
         byFolder.get(folder).push(entry);
       }
       const at = nodes.length;
-      const open = section(key, title);
+      const open = section(key, title, collapsed.has(key) ? chats : undefined);
       if (open) nodes[at].append(foldAllButton([...byFolder.keys()].map((folder) => `${key}:${folder}`)));
       if (!open) return;
       const subNames = [...byFolder.keys()].map(folderName);
@@ -1169,6 +1170,10 @@
   const compressedForks = new Map();
   const isUnread = (entry) => entry.session?.unread || (entry.sdkId && state.unread.has(entry.sdkId));
 
+  // Finished while another chat was on screen, and not opened since. A Multi AI lead is done once its team is too.
+  const isDone = (session) => !!session?.done && !workingChat(session);
+  const staysInView = (session) => session.id === state.activeId || session.status === 'waiting' || !!session.unread || !!session.done || workingChat(session);
+
   function chatRow(entry) {
     const { session } = entry;
     const item = el('li', session && session.id === state.activeId ? 'active' : '');
@@ -1185,6 +1190,7 @@
     item.append(label);
     // A question or an approval waits for the user.
     if (attention === 'waiting') item.append(el('span', 'action-tag', 'Needs action'));
+    else if (isDone(session)) item.append(el('span', 'action-tag done', 'Done'));
     item.title = `${entry.title}\n${entry.cwd.replace(/^\/Users\/[^/]+/, '~')}`;
     if ((session && session.status === 'running') || forming) item.append(el('span', 'spinner small'));
     const pinned = entry.sdkId && state.pinned.has(entry.sdkId);
@@ -1253,7 +1259,7 @@
   }
 
   async function setUnread(entry, unread) {
-    if (entry.session) entry.session.unread = unread && entry.session.id !== state.activeId ? true : unread;
+    if (entry.session) Object.assign(entry.session, { unread, done: false });
     if (entry.sdkId) state.unread = new Set(await window.desk.markUnread(entry.sdkId, unread));
     renderChatList();
   }
@@ -4287,6 +4293,7 @@
         if (event.subtype === 'success' && !event.is_error) offerNextStep(session, String(event.result || ''), stopped);
         if (!stopped) notifyResult(session, event.is_error, why, event.error || event.subtype);
         markUnseen(session);
+        session.done = !stopped && !event.is_error && session.id !== state.activeId;
         session.lastActivity = Date.now();
         setStatus(session, 'idle');
         if (session.title === 'New session' && session.firstPrompt) { session.title = session.firstPrompt.slice(0, 60); session.autoTitle = true; }
@@ -6263,6 +6270,13 @@
   window.desk.claudeAccount.onCreditsOnly((marks) => {
     if (!state.settings) return;
     state.settings.creditsOnlyModels = marks;
+    renderAiSelect();
+  });
+  // An alias (opus) now means a newer version, so main.js renamed the AI that uses it.
+  window.desk.claudeAccount.onRenamed((providers) => {
+    if (!state.settings) return;
+    state.settings.providers = providers;
+    if ($('settings-dialog').open) renderAiList();
     renderAiSelect();
   });
   window.desk.claudeAccount.onSignedIn((status) => {

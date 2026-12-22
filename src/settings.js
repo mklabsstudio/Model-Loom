@@ -293,6 +293,30 @@ export function reorder(items, ids) {
 }
 
 // Add a whole picker selection in one settings write; model identity includes its engine.
+// An AI added from Claude Code's list as an alias ('opus') is named after the version the alias meant then ("Claude Opus
+// 5.5"). When the alias moves to a newer version, that name follows it. A name the user wrote, a fixed version and an AI
+// with its own server stay as they are. Returns the same settings object when nothing changes.
+const VERSIONED_CLAUDE = /^Claude ([A-Z][a-z]+) \d+(?:\.\d+)*$/;
+export const followsClaudeAlias = (p) => !p.baseUrl && !['openai', 'codex'].includes(p.format) && !!p.model && p.model !== 'default'
+  && !p.model.startsWith('claude-') && VERSIONED_CLAUDE.test(p.name);
+// 'claude-opus-5-6' (also with a date or a [1m] mark) → 'Opus 5.6'; '' for anything else.
+export function claudeVersionName(id) {
+  const [, family, version] = /^claude-([a-z]+)-(\d{1,2}(?:-\d{1,2})*)(?:-\d{8})?(?:\[\w+\])?$/.exec(id || '') || [];
+  return family ? `${family[0].toUpperCase()}${family.slice(1)} ${version.replaceAll('-', '.')}` : '';
+}
+export function renameClaudeAliases(settings, models) {
+  let changed = false;
+  const providers = settings.providers.map((p) => {
+    if (!followsClaudeAlias(p)) return p;
+    const model = models.find((m) => m.value === p.model);
+    const name = model ? `Claude ${model.name}` : '';
+    if (name === p.name || VERSIONED_CLAUDE.exec(name)?.[1] !== VERSIONED_CLAUDE.exec(p.name)[1]) return p;
+    changed = true;
+    return { ...p, name };
+  });
+  return changed ? { ...settings, providers } : settings;
+}
+
 export function addCodexModels(settings, catalog, selected) {
   if (!Array.isArray(selected) || !selected.length || selected.length > 500 || selected.some(value => typeof value !== 'string')) {
     throw new Error('Tick the models to add');

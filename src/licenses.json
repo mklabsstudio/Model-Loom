@@ -1,8 +1,8 @@
 {
- "generated": "2026-12-16",
+ "generated": "2026-12-22",
  "app": {
   "name": "Model Loom",
-  "version": "0.3.4",
+  "version": "0.3.6",
   "license": "MIT"
  },
  "electron": {
@@ -12,7 +12,7 @@
  "packages": [
   {
    "name": "@anthropic-ai/claude-agent-sdk",
-   "version": "0.3.330",
+   "version": "0.3.355",
    "license": "Proprietary (Anthropic)",
    "proprietary": true,
    "homepage": "https://github.com/anthropics/claude-agent-sdk-typescript",
@@ -21,7 +21,7 @@
   },
   {
    "name": "@anthropic-ai/claude-agent-sdk-darwin-arm64",
-   "version": "0.3.330",
+   "version": "0.3.355",
    "license": "Proprietary (Anthropic)",
    "proprietary": true,
    "homepage": "",
@@ -30,7 +30,7 @@
   },
   {
    "name": "@anthropic-ai/claude-agent-sdk-win32-x64",
-   "version": "0.3.330",
+   "version": "0.3.355",
    "license": "Proprietary (Anthropic)",
    "proprietary": true,
    "homepage": "",

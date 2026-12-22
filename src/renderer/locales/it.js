@@ -54,6 +54,7 @@
       'No chats yet': 'Ancora nessuna chat',
       'Draft': 'Bozza',
       'Needs action': 'Azione richiesta',
+      'Done': 'Fatto',
       'Pin': 'Fissa',
       'Unpin': 'Sblocca',
       'What should we work on?': 'Su cosa lavoriamo?',

@@ -54,6 +54,7 @@
       'No chats yet': 'Aún no hay chats',
       'Draft': 'Borrador',
       'Needs action': 'Requiere acción',
+      'Done': 'Listo',
       'Pin': 'Fijar',
       'Unpin': 'Desfijar',
       'What should we work on?': '¿En qué trabajamos?',

@@ -53,6 +53,7 @@
       'No chats yet': 'Henüz sohbet yok',
       'Draft': 'Taslak',
       'Needs action': 'İşlem gerekli',
+      'Done': 'Bitti',
       'Pin': 'Sabitle',
       'Unpin': 'Sabitlemeyi kaldır',
       'What should we work on?': 'Ne üzerinde çalışalım?',

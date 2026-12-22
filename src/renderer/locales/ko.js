@@ -53,6 +53,7 @@
       'No chats yet': '아직 채팅이 없습니다',
       'Draft': '초안',
       'Needs action': '조치 필요',
+      'Done': '완료',
       'Pin': '고정',
       'Unpin': '고정 해제',
       'What should we work on?': '무엇을 작업할까요?',

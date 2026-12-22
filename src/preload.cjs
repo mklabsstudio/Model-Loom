@@ -78,6 +78,7 @@ contextBridge.exposeInMainWorld('desk', {
     onSignedIn: (handler) => ipcRenderer.on('claude:signed-in', (_event, status) => handler(status)),
     onSignedOut: (handler) => ipcRenderer.on('claude:signed-out', (_event, result) => handler(result)),
     logout: () => ipcRenderer.invoke('claude:logout'),
+    onRenamed: (handler) => ipcRenderer.on('claude:renamed', (_event, providers) => handler(providers)),
     onCreditsOnly: (handler) => ipcRenderer.on('claude:credits-only', (_event, marks) => handler(marks)),
   },
   codexAccount: {
