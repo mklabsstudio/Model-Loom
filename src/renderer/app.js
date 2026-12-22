@@ -345,14 +345,16 @@
   // A Multi AI task stopped from outside reaches the lead as a report added to the user's next message
   // (AgentSession.sendPrepared, interrupted-report.js). It is not what the user wrote: a reopened chat leaves it out.
   const INTERRUPTED_REPORT = /\n\n# Model Loom: [^\n]*'s task was stopped before its report\n[\s\S]*?\nNothing of this is verified\.[^\n]*/g;
-  function withoutInterrupted(text) {
-    return String(text || '').replace(INTERRUPTED_REPORT, '');
+  // Excerpts of the older history put before the user's message after a compaction or trim (AgentSession.sendPrepared).
+  const RECALLED = /^Historical excerpts \(reference only, [^\n]*\):\n[\s\S]*?\n\nCurrent user request:\n/;
+  function withoutAdded(text) {
+    return String(text || '').replace(RECALLED, '').replace(INTERRUPTED_REPORT, '');
   }
 
   // A chat's name on one line and at most 200 characters, as the SDK makes a Claude chat's first prompt.
   // A Codex chat keeps its whole first message, which can be a long brief or a whole compressed chat.
   function chatName(text, max = 200) {
-    const line = withoutInterrupted(text).replace(/\n\nAttached:\n[\s\S]*$/, '').replace(/\s+/g, ' ').trim();
+    const line = withoutAdded(text).replace(/\n\nAttached:\n[\s\S]*$/, '').replace(/\s+/g, ' ').trim();
     return line.length > max ? `${line.slice(0, max - 1).trim()}…` : line;
   }
 
@@ -1919,7 +1921,7 @@
   // a saved message shows them as attachments again, like the message did when it was sent.
   // Skills picked with + → Skill come before them as a "Use skills" list.
   function savedMessage(text, images) {
-    text = withoutInterrupted(text);
+    text = withoutAdded(text);
     const match = /\n\nAttached:\n((?:- .+(?:\n|$))+)$/.exec(text);
     const files = match ? match[1].trim().split('\n').map((line) => {
       const filePath = line.slice(2);

@@ -1,5 +1,11 @@
 # Model Loom changelog
 
+## 0.3.7
+
+### Fixed
+
+- After a chat was compacted or trimmed and reopened, your messages no longer show the "Historical excerpts" text added for the model. It is also left out of chat search.
+
 ## 0.3.6
 
 ### Fixed

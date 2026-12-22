@@ -5,6 +5,8 @@ import fs from 'node:fs';
 
 // Added to the user's message by Model Loom, not written by the user (as in the chat list's first prompt).
 const INTERRUPTED_REPORT = /\n\n# Model Loom: [^\n]*'s task was stopped before its report\n[\s\S]*?\nNothing of this is verified\.[^\n]*/g;
+// Excerpts of the older history put before the user's message after a compaction or trim (AgentSession.sendPrepared).
+const RECALLED = /^Historical excerpts \(reference only, [^\n]*\):\n[\s\S]*?\n\nCurrent user request:\n/;
 const ATTACHED = /\n\nAttached:\n[\s\S]*$/;
 
 // A line holds such text only if it has a text block or a user message written as a plain string.
@@ -25,7 +27,7 @@ export function messageTexts(entry) {
   for (let text of blocks) {
     if (entry.type === 'user') {
       if (text.trimStart().startsWith('<')) continue;
-      text = text.replace(INTERRUPTED_REPORT, '').replace(ATTACHED, '');
+      text = text.replace(RECALLED, '').replace(INTERRUPTED_REPORT, '').replace(ATTACHED, '');
     }
     text = text.trim();
     if (text) texts.push({ role: entry.type, text });
