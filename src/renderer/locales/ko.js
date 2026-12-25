@@ -211,6 +211,8 @@
       'Type an address above. The agent can also open pages here with its browser tools.': '위에 주소를 입력하세요. 에이전트도 브라우저 도구로 여기에서 페이지를 열 수 있습니다.',
       'Files the agent writes appear here': '에이전트가 작성한 파일이 여기에 표시됩니다',
       // context window
+      'Usage limits appear after the next answer.': "사용 한도는 다음 답변 후에 표시됩니다.",
+      'Last known limits; they could not be refreshed.': "마지막으로 확인된 한도이며, 새로 고치지 못했습니다.",
       'Context usage appears after the first answer.': '컨텍스트 사용량은 첫 답변 후에 표시됩니다.',
       'Error': '오류',
       'Note': '알림',

@@ -3892,6 +3892,8 @@
       return true;
     });
   };
+  // This chat's AI has limits, but their numbers could not be read yet: that is shown, not the context.
+  const pendingLimits = () => state.reported.filter((r) => r.pending && chatAis().includes(r.id));
   // The windows behind the ring: all of them (the fullest wins), or with "Show the hourly limit on the chat badge" (Settings → Usage) only the
   // shortest of each source's timed windows, e.g. the 5-hour one instead of the weekly. Untimed windows always count,
   // and so does a used-up longer window, which blocks the AI whatever the short one says.
@@ -4007,6 +4009,12 @@
       $('context').className = `context usage${percent >= 90 ? ' high' : percent >= 70 ? ' mid' : ''}`;
       return;
     }
+    if (pendingLimits().length) {
+      ring.style.strokeDashoffset = `${circumference}`;
+      $('context-label').textContent = '–';
+      $('context').className = 'context usage';
+      return;
+    }
     if (!usage) {
       ring.style.strokeDashoffset = `${circumference}`;
       const known = knownWindow();
@@ -4048,6 +4056,13 @@
       const resets = codexResetControls(report);
       if (resets) head.push(resets);
     });
+    if (!head.length && card.id === 'context-card') {
+      const pending = pendingLimits()[0];
+      if (pending) {
+        head.push(el('div', 'usage-head', `<span>${escapeHtml(window.i18n.t(pending.title))}</span>`),
+          el('div', 'usage-note', escapeHtml(pending.notes.map((n) => window.i18n.t(n)).join(' · '))));
+      }
+    }
     // An AI with limits shows only its limits, at the ring and here; the context is for the chats without them.
     if (head.length) {
       card.replaceChildren(...head);

@@ -18,6 +18,7 @@ import { codexQueryFactory } from './codex-query.js';
 import { sweepCopies } from './multi-weave-copy.js';
 import { skillCatalog } from './codex-tools.js';
 import { CodexUsage } from './codex-usage.js';
+import { ClaudePlan, eventWindows } from './claude-plan.js';
 import { activeChain, compressFile, readChat, TOO_LONG } from './compress.js';
 import { ChatTextIndex, findInTexts } from './chat-search.js';
 import { historyDetailsServer, recallHistory } from './history-recall.js';
@@ -866,10 +867,11 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
       noteCreditsOnly(providerById(settings, chosen?.id), event);
       if (event.type === 'result' && !event.is_error) void compressWhenIdle(id, session);
       if (event.type === 'assistant') countSpent(session, event);
-      // Claude Code says the plan's limits moved: the ring asks again.
-      if (event.type === 'rate_limit_event' && planCache) {
-        planCache.at = 0;
-        usageChanged();
+      // Claude Code says where the plan's limits are now; without numbers the ring asks again.
+      if (event.type === 'rate_limit_event' && reporterOf(providerById(settings, chosen?.id) || {})?.source === 'claude') {
+        const windows = eventWindows(event.rate_limit_info, PLAN_WINDOWS);
+        if (windows.length) claudePlan.note(windows);
+        else claudePlan.expire();
       }
       if (event.type === 'ended' || event.type === 'error') sessions.delete(id);
     },
@@ -1203,10 +1205,10 @@ const limitReporters = [
 limitReporters.push({
   source: 'claude', name: 'Claude', test: (ai) => !ai.baseUrl && !ai.apiKey && !['openai', 'codex'].includes(ai.format),
   read: async (ai, fresh) => {
-    if (fresh && planCache) planCache.at = 0;
-    const plan = await claudePlanLimits();
+    const plan = await claudePlan.get(fresh);
     const name = plan.plan ? `${plan.plan[0].toUpperCase()}${plan.plan.slice(1)}` : '';
-    return plan.available ? { title: ['Claude', 'Plan usage limits', name].filter(Boolean).join(' · '), windows: plan.windows, notes: [] } : null;
+    return plan.available ? { title: ['Claude', 'Plan usage limits', name].filter(Boolean).join(' · '), windows: plan.windows, pending: !!plan.pending,
+      notes: plan.pending ? ['Usage limits appear after the next answer.'] : plan.stale ? ['Last known limits; they could not be refreshed.'] : [] } : null;
   },
 });
 const reporterOf = (ai) => limitReporters.find((r) => r.test(ai));
@@ -1256,7 +1258,7 @@ ipcMain.handle('usage:check', async (_event, values) => {
   const reporter = reporterOf(ai);
   const report = reporter ? await reporter.read(ai, true) : null;
   const fill = await serverLimits(ai, report);
-  const reported = !!(report?.windows?.length || report?.notes?.length);
+  const reported = !report?.pending && !!(report?.windows?.length || report?.notes?.length);
   if (!reported && !Object.keys(fill).length) return { ok: false, reason: reporter ? 'no answer' : 'unsupported', source: reporter?.name };
   let host = '';
   try { host = new URL(ai.baseUrl).host; } catch { /* no address */ }
@@ -2048,7 +2050,7 @@ function removeAccountAis(matches = accountAi) {
 ipcMain.handle('claude:logout', () => new Promise((resolve) => {
   execFile(claudeBinary(), ['auth', 'logout'], { env: claudeAccountEnv(), timeout: 30_000 }, async () => {
     const status = await claudeStatus();
-    planCache = null;
+    claudePlan.reset();
     usageChanged();
     if (status.loggedIn) return resolve({ ok: false, error: 'Claude Code is still signed in.' });
     claudeModels = null;
@@ -2127,25 +2129,14 @@ ipcMain.handle('claude:models', readClaudeModels);
 // The plan limits of the account Claude Code is signed in to: the 5-hour session, the weekly and the per-model
 // windows, as Claude shows them, read through Claude Code's own /usage (Agent SDK). Model Loom never sees the
 // credentials. The SDK marks that call experimental, so when it changes the plan simply shows nothing. Kept for a
-// minute; a rate_limit_event in a chat, or a new sign-in, asks again.
-let planCache = null;
-let planReading = null;            // the read in progress: callers at the same time share it (one claude process)
+// few minutes (claude-plan.js); a rate_limit_event in a chat brings newer numbers, and a new sign-in asks again.
+const claudePlan = new ClaudePlan({ read: readClaudePlan, changed: () => usageChanged(), file: () => path.join(app.getPath('userData'), 'claude-plan.json') });
 const PLAN_WINDOWS = { five_hour: 'Session limit', seven_day: 'Weekly · all models', seven_day_opus: 'Weekly · Opus', seven_day_sonnet: 'Weekly · Sonnet', seven_day_oauth_apps: 'Weekly · apps' };
 // The plan was at or near a limit (or a window's reset time has passed): what is kept may be old - the limit could
 // have been reset since, by time or by hand - so the next message in a chat on the plan asks again.
-function planNearMax() {
-  return !!planCache?.value?.windows?.some((w) => w.percent >= 90 || (w.resetsAt && w.resetsAt <= Date.now()));
-}
 function refreshPlanIfNearMax(aiId) {
   const ai = providerById(settings, aiId);
-  if (!ai || reporterOf(ai)?.source !== 'claude' || !planNearMax()) return;
-  planCache.at = 0;
-  usageChanged();
-}
-function claudePlanLimits() {
-  if (planCache && Date.now() - planCache.at < 60_000) return Promise.resolve(planCache.value);
-  planReading ||= readClaudePlan().finally(() => { planReading = null; });
-  return planReading;
+  if (ai && reporterOf(ai)?.source === 'claude' && claudePlan.nearMax()) claudePlan.expire();
 }
 async function readClaudePlan() {
   const abortController = new AbortController();
@@ -2162,6 +2153,8 @@ async function readClaudePlan() {
     if (typeof read === 'function') {
       const data = await Promise.race([read.call(run, { skipBehaviors: true }), new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 30_000))]);
       const limits = data?.rate_limits;
+      // Limits apply but came without numbers: Anthropic refused the read (e.g. 429, asked too often).
+      if (data?.rate_limits_available && !limits) return { failed: true, plan: data.subscription_type || '' };
       const windows = [];
       // minutes: the window's length, so the chat's ring can show the shortest one (Settings → Usage).
       const add = (label, w, minutes) => {
@@ -2173,13 +2166,14 @@ async function readClaudePlan() {
       if (extra?.is_enabled && typeof extra.utilization === 'number') {
         windows.push({ label: 'Extra usage', percent: Math.round(extra.utilization), resetsAt: 0, detail: extra.monthly_limit ? `${extra.used_credits ?? 0} of ${extra.monthly_limit} ${extra.currency || ''}`.trim() : '' });
       }
+      // Nor is an answer without a single window "no limits": it must not wipe the kept numbers.
+      if (data?.rate_limits_available && !windows.length) return { failed: true, plan: data.subscription_type || '' };
       value = { available: !!data?.rate_limits_available && windows.length > 0, plan: data?.subscription_type || '', windows };
     }
-  } catch { /* not signed in, no access, or the call changed */ } finally {
+  } catch { return null; /* no answer in time */ } finally {
     release();
     abortController.abort();
   }
-  planCache = { at: Date.now(), value };
   return value;
 }
 
@@ -2205,8 +2199,8 @@ function watchLogin(signedIn = true) {
       const removed = removeAccountAis();
       send('claude:signed-out', { removed, settings });
     }
-    planCache = null;
-    if (signedIn) await claudePlanLimits().catch(() => null);
+    claudePlan.reset();
+    if (signedIn) await claudePlan.get();
     usageChanged();
   }, signedIn ? 4000 : 2000);
 }
@@ -3293,7 +3287,7 @@ const TRAY_LABELS = {
   tr: ["Model Loom'u aç", "Model Loom'dan çık", 'Kullanım', 'Gösterilecek kullanım sınırı yok', 'Sıfırlanma'],
 };
 // The Usage submenu: the limits each connected AI's provider reports (as Settings → Usage shows them) and Model
-// Loom's own token limits. Read in the background, at most once a minute for the Claude plan (claudePlanLimits),
+// Loom's own token limits. Read in the background, at most every few minutes for the Claude plan (claude-plan.js),
 // so the menu opens at once with the last values.
 let trayUsage = { reported: [], own: [] };
 let trayUsageReading = null;

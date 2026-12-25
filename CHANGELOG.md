@@ -1,5 +1,11 @@
 # Model Loom changelog
 
+## 0.3.8
+
+### Fixed
+
+- A chat on a Claude plan no longer shows the context instead of the usage limits when Anthropic refuses to send the limits. The limits are now also taken from each answer in a chat, and the last known ones stay after a restart.
+
 ## 0.3.7
 
 ### Fixed

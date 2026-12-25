@@ -211,6 +211,8 @@
       'Type an address above. The agent can also open pages here with its browser tools.': 'Yukarıya bir adres yazın. Ajan da tarayıcı araçlarıyla burada sayfa açabilir.',
       'Files the agent writes appear here': 'Ajanın yazdığı dosyalar burada görünür',
       // context window
+      'Usage limits appear after the next answer.': "Kullanım sınırları bir sonraki yanıttan sonra görünür.",
+      'Last known limits; they could not be refreshed.': "Bilinen son sınırlar; yenilenemedi.",
       'Context usage appears after the first answer.': 'Bağlam kullanımı ilk yanıttan sonra görünür.',
       'Error': 'Hata',
       'Note': 'Not',

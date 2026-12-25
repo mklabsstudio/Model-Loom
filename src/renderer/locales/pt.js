@@ -212,6 +212,8 @@
       'Type an address above. The agent can also open pages here with its browser tools.': 'Digite um endereço acima. O agente também pode abrir páginas aqui com suas ferramentas de navegador.',
       'Files the agent writes appear here': 'Os arquivos que o agente escreve aparecem aqui',
       // context window
+      'Usage limits appear after the next answer.': "Os limites de uso aparecerão após a próxima resposta.",
+      'Last known limits; they could not be refreshed.': "Últimos limites conhecidos; não foi possível atualizá-los.",
       'Context usage appears after the first answer.': 'O uso do contexto aparece após a primeira resposta.',
       'Error': 'Erro',
       'Note': 'Nota',

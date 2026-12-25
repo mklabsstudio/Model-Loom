@@ -268,6 +268,8 @@
       'Type an address above. The agent can also open pages here with its browser tools.': 'Введіть адресу вгорі. Агент теж може відкривати тут сторінки своїми інструментами браузера.',
       'Files the agent writes appear here': 'Тут з’являться файли, які пише агент',
       // context window
+      'Usage limits appear after the next answer.': "Ліміти з’являться після наступної відповіді.",
+      'Last known limits; they could not be refreshed.': "Останні відомі ліміти; оновити їх не вдалося.",
       'Context usage appears after the first answer.': 'Використання контексту з’явиться після першої відповіді.',
       'Error': 'Помилка',
       'Note': 'Примітка',
