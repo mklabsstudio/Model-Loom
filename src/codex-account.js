@@ -57,9 +57,9 @@ const PUBLIC_ERRORS = {
 };
 
 export class CodexAccount extends EventEmitter {
-  constructor({ home, executable = codexExecutable, spawnProcess = spawn, openExternal, requestTimeout = 30_000, runtime = false }) {
+  constructor({ home, executable = codexExecutable, spawnProcess = spawn, openExternal, requestTimeout = 30_000, runtime = false, idleTimeout = 0 }) {
     super();
-    Object.assign(this, { home, executable, spawnProcess, openExternal, requestTimeout, runtime });
+    Object.assign(this, { home, executable, spawnProcess, openExternal, requestTimeout, runtime, idleTimeout });
     this.pending = new Map();
     this.nextId = 0;
     this.child = null;
@@ -68,6 +68,19 @@ export class CodexAccount extends EventEmitter {
     this.loginBusy = false;
     this.loginTimer = null;
     this.operation = null;
+    this.idleTimer = null;
+  }
+
+  // With idleTimeout the process ends after that long without a request; the next connect() starts it again.
+  touch() {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    if (!this.idleTimeout || !this.child) return;
+    this.idleTimer = setTimeout(() => {
+      if (this.pending.size || this.loginId || this.loginBusy || this.operation) this.touch();
+      else this.close();
+    }, this.idleTimeout);
+    this.idleTimer.unref?.();
   }
 
   async connect() {
@@ -125,6 +138,7 @@ export class CodexAccount extends EventEmitter {
   }
 
   request(method, params = {}) {
+    this.touch();
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -259,6 +273,8 @@ export class CodexAccount extends EventEmitter {
     const wasPending = !!this.loginId;
     this.child = null;
     this.ready = null;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = null;
     this.endLogin();
     for (const call of this.pending.values()) { clearTimeout(call.timer); call.reject(new Error(reason)); }
     this.pending.clear();

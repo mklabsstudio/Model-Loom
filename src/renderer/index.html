@@ -57,8 +57,10 @@
       </div>
     </div>
     <div class="sidebar-footer">
-      <img class="app-badge" src="icon.png" alt="" aria-hidden="true">
-      <span class="app-name">Model Loom</span>
+      <button id="app-about" class="app-about" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="update-pop">
+        <span class="app-badge-wrap"><img class="app-badge" src="icon.png" alt="" aria-hidden="true"><i id="update-dot" class="update-dot" hidden></i></span>
+        <span class="app-name">Model Loom</span>
+      </button>
       <button id="open-settings" class="icon-button" title="Settings"><svg class="gear-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.6c.3-1 1.7-1 2 0l.3 1a1.2 1.2 0 0 0 1.7.7l.9-.5c.9-.5 1.9.5 1.4 1.4l-.5.9a1.2 1.2 0 0 0 .7 1.7l1 .3c1 .3 1 1.7 0 2l-1 .3a1.2 1.2 0 0 0-.7 1.7l.5.9c.5.9-.5 1.9-1.4 1.4l-.9-.5a1.2 1.2 0 0 0-1.7.7l-.3 1c-.3 1-1.7 1-2 0l-.3-1a1.2 1.2 0 0 0-1.7-.7l-.9.5c-.9.5-1.9-.5-1.4-1.4l.5-.9a1.2 1.2 0 0 0-.7-1.7l-1-.3c-1-.3-1-1.7 0-2l1-.3a1.2 1.2 0 0 0 .7-1.7l-.5-.9c-.5-.9.5-1.9 1.4-1.4l.9.5a1.2 1.2 0 0 0 1.7-.7z"/><circle cx="11.3" cy="10.3" r="2.6"/></svg></button>
     </div>
   </aside>
@@ -309,6 +311,16 @@
     </form>
   </dialog>
 
+  <div id="update-pop" class="update-pop" role="dialog" aria-label="Model Loom" hidden>
+    <div class="update-pop-head"><b>Model Loom</b> <span data-update="version"></span></div>
+    <p class="update-status" role="status"><span data-update="status"></span> <b data-update="latest"></b></p>
+    <div class="update-pop-buttons">
+      <button type="button" class="primary small" data-update-open data-update-new>Download</button>
+      <button type="button" class="ghost small" id="update-skip" data-update-new>Skip</button>
+      <button type="button" class="ghost small" data-update-check>Check for updates</button>
+    </div>
+  </div>
+
   <dialog id="settings-dialog">
     <div class="settings-head">
       <h2>Settings</h2>
@@ -323,6 +335,7 @@
         <button type="button" class="tab" data-tab="plugins" role="tab">Plugins</button>
         <button type="button" class="tab" data-tab="usage" role="tab">Usage</button>
         <button type="button" class="tab" data-tab="licenses" role="tab">Licenses</button>
+        <button type="button" class="tab" data-tab="about" role="tab">About</button>
       </nav>
     </div>
     <form method="dialog" id="settings-form" class="tab-panel" data-panel="general">
@@ -672,6 +685,27 @@
       <label class="check"><input id="hourly-limits" type="checkbox"> Show the hourly limit on the chat badge
         <span class="hint">When an AI has a 5-hour or other shorter limit, the ring in the chat shows that one instead of the weekly limit.</span></label>
       <div id="usage-list" class="usage-list"></div>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" data-close>Close</button>
+      </div>
+    </section>
+    <section class="tab-panel about-panel" data-panel="about" hidden>
+      <div class="about-head">
+        <img class="app-badge" src="icon.png" alt="" aria-hidden="true">
+        <h3>Model Loom</h3>
+      </div>
+      <dl class="about-facts">
+        <dt>Version</dt><dd data-update="version"></dd>
+        <dt>Installed</dt><dd data-update="installed"></dd>
+        <dt>Last checked</dt><dd data-update="checked"></dd>
+      </dl>
+      <p class="update-status" role="status"><span data-update="status"></span> <b data-update="latest"></b></p>
+      <div class="about-buttons">
+        <button type="button" class="ghost" data-update-check>Check for updates</button>
+        <button type="button" class="primary" data-update-open data-update-new>Update</button>
+        <button type="button" class="ghost" id="open-github" data-update-none>Open GitHub</button>
+      </div>
+      <p class="hint" data-update-new>Update opens the Model Loom page on GitHub. Download the new version there and install it yourself.</p>
       <div class="dialog-actions">
         <button type="button" class="ghost" data-close>Close</button>
       </div>

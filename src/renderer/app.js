@@ -100,8 +100,11 @@
     if (entry) openMenu($('title-menu'), chatMenu(entry, $('chat-title')));
   };
 
+  // The attachment open over a chat belongs to that chat: it hides when another chat is shown and comes back with its own.
+  const openViewers = new Map();           // chat id (null: the new-session screen) → what its viewer showed
   function activate(id) {
     const left = active();
+    if (id !== state.activeId) stashViewer(state.activeId);
     if (left) left.seenAt = Date.now();   // auto-close counts from when the chat was last on screen
     state.activeId = id;
     if (!navJump && navHistory[navIndex] !== id) {
@@ -127,6 +130,7 @@
     if (session) scrollToEnd(true);
     renderChapters(session);
     announce('desk:session');
+    restoreViewer(id);
   }
 
   // Drafts: what is typed and not sent, per chat and per folder on the new-chat screen. Kept on this
@@ -283,6 +287,7 @@
   function setStatus(session, status) {
     const was = session.status;
     session.status = status;
+    session.view.classList.toggle('working', status === 'running');   // the steps row of the running turn says "Thinking…"
     // A new turn may notify again; a limit or an error already told about stands for the turn's end.
     if (status === 'running' && was !== 'waiting') {
       session.notified = '';
@@ -1001,7 +1006,7 @@
       if (!found) continue;
       const { node, step } = found;
       chatFollow.follows = false;
-      (step || node).scrollIntoView({ block: 'center' });
+      scrollToPlace(step || node, { block: 'center' });
       node.classList.remove('chapter-flash');
       requestAnimationFrame(() => node.classList.add('chapter-flash'));
       return;
@@ -1133,7 +1138,7 @@
     else if (action === 'search') openSearch();
     else if (action === 'settings' || action === 'about') {
       $('open-settings').click();
-      if (action === 'about') showTab('licenses');
+      if (action === 'about') showTab('about');
     } else if (action === 'sidebar') toggleSidebar();
     else if (action === 'back') $('chat-back').click();
     else if (action === 'forward') $('chat-forward').click();
@@ -2452,7 +2457,7 @@
   }
 
   function addTaskNotices(session, { notes, rest }) {
-    const row = el('div', 'msg task-notices');
+    const row = messageRow('msg task-notices');
     for (const note of notes) {
       const status = note.status || 'update';
       const item = el('details', 'task-notice');
@@ -2474,7 +2479,7 @@
   // call was stopped): a status line, not a bubble the user wrote; anything after it goes on as the message.
   const INTERRUPTED = /^\s*\[Request interrupted by user( for tool use)?\]\s*/;
   function addInterrupted(session, toolUse) {
-    const row = el('div', 'msg task-notices');
+    const row = messageRow('msg task-notices');
     row.append(el('div', 'interrupted', `<span class="task-status bad">Stopped</span><span class="task-kind">${toolUse ? 'Interrupted by you during a tool call' : 'Interrupted by you'}</span>`));
     session.view.append(row);
   }
@@ -2493,7 +2498,7 @@
   }
 
   function addSystemAnswer(session, { text, label, bad }) {
-    const row = el('div', 'msg task-notices');
+    const row = messageRow('msg task-notices');
     row.append(el('div', 'interrupted', `<span class="task-status ${bad ? 'bad' : 'idle'}">${escapeHtml(label)}</span><span class="system-answer">${escapeHtml(text)}</span>`));
     session.view.append(row);
   }
@@ -2515,13 +2520,13 @@
     // Only notes for the model, nothing the user wrote: a line each (none for an empty note), not a user bubble.
     if (text && !rest && !attachments.length) {
       if (!blocks.length) return;
-      const notes = el('div', 'msg task-notices');
+      const notes = messageRow('msg task-notices');
       notes.append(...blocks.map(systemBlock));
       session.view.append(notes);
       return;
     }    // The skills this chat already gave the model (also from its history): pinned, not sent again.
     for (const item of attachments) if (item.kind === 'skill') (session.sentSkills ||= new Map()).set(item.id, item);
-    const row = el('div', 'msg user');
+    const row = messageRow('msg user');
     const bubble = el('div', 'bubble');
     if (attachments.length) {
       const strip = el('div', 'bubble-attachments');
@@ -2552,10 +2557,15 @@
   }
 
   function assistantGroup(session) {
+    // The progress line stays last: a tool of the same response can arrive after an earlier one's result has shown
+    // it, and must join the answer above it, not start a new one below.
+    const pending = session.pending?.parentElement === session.view ? session.pending : null;
     let group = session.view.lastElementChild;
+    if (group && group === pending) group = pending.previousElementSibling;
     if (!group || !group.classList.contains('assistant')) {
-      group = el('div', 'msg assistant');
+      group = messageRow('msg assistant');
       session.view.append(group);
+      if (pending) session.view.append(pending);
     }
     return group;
   }
@@ -2564,12 +2574,14 @@
   // the last step's line after it. The rows stay where they are in the answer; folded ones are only hidden, so
   // what lands after a row (images, a question) breaks the run and stays in view.
   const isStep = (node) => node.classList.contains('thinking') || (node.classList.contains('tool') && !(node.classList.contains('task-tool') && !node.classList.contains('failed')));
-  const isQuietStep = (node) => node.classList.contains('task-tool') && !node.classList.contains('failed');
+  // An answer text that is still empty (or only a line break between two tools) does not break the run either.
+  const isEmptyText = (node) => node.classList.contains('text') && !node.textContent.trim() && !node.querySelector('[data-src], hr');
+  const isQuietStep = (node) => (node.classList.contains('task-tool') && !node.classList.contains('failed')) || isEmptyText(node);
   function groupSteps(group) {
     if (!group) return;
     let run = [];
     let toggle = null;
-    const flush = () => {
+    const flush = (atEnd = false) => {
       if (run.length < 2) {
         toggle?.remove();
         for (const node of run) node.classList.remove('step-folded');
@@ -2577,6 +2589,9 @@
         if (!toggle) {
           toggle = el('button', 'steps-toggle');
           toggle.type = 'button';
+          // The spinner and "Thinking…" show while the turn runs and these are its latest steps (style.css). They
+          // stay the same elements: new ones would restart the spinner at every step.
+          toggle.append(el('span', 'steps-live', '<span class="spinner"></span><span>Thinking…</span>'), el('span', 'steps-count'), el('span', 'steps-last'));
           toggle.onclick = (event) => {
             const button = event.currentTarget;
             button.classList.toggle('open');
@@ -2586,8 +2601,11 @@
         if (run[0].previousElementSibling !== toggle) run[0].before(toggle);
         const open = toggle.classList.contains('open');
         for (const node of run) node.classList.toggle('step-folded', !open);
-        const last = run.at(-1).querySelector(':scope > summary')?.textContent.trim() || '';
-        toggle.replaceChildren(el('span', 'steps-count', `${run.length} steps`), el('span', 'steps-last', escapeHtml(last)));
+        const summaryOf = (node) => node.querySelector(':scope > summary');
+        const last = run.findLast((node) => !summaryOf(node)?.querySelector('.spinner'));   // not the thought being written
+        toggle.classList.toggle('latest', atEnd);
+        toggle.querySelector('.steps-count').textContent = `${run.length} steps`;
+        toggle.querySelector('.steps-last').textContent = (last && summaryOf(last)?.textContent.trim()) || '';
         toggle.setAttribute('aria-expanded', String(open));
       }
       run = [];
@@ -2600,7 +2618,7 @@
       } else if (isStep(node)) run.push(node);
       else if (!isQuietStep(node)) flush();
     }
-    flush();
+    flush(true);
   }
   const regroupAround = (node) => groupSteps(node?.closest('.msg.assistant'));
 
@@ -3598,7 +3616,8 @@
       session.pending = el('div', 'pending', '<span class="spinner"></span><span class="pending-text"></span>');
       session.view.append(session.pending);
     }
-    session.pending.className = `pending${failed ? ' failed' : ''}`;
+    // Only "Thinking…": not shown under a folded steps row that says the same (style.css).
+    session.pending.className = `pending${failed ? ' failed' : ''}${text === 'Thinking…' ? ' plain' : ''}`;
     session.pending.querySelector('.pending-text').textContent = text;
     scrollToEnd();
   }
@@ -3617,6 +3636,31 @@
     else showPending(session, `Can't reach the model server: ${server.error}. Check the address in Settings → AI.`, true);
   }
 
+  // Scrolls to a place in a chat. Messages never drawn have only a guessed height, and the way there would end beside
+  // the place: all are drawn until the scroll ends (their heights are kept after that), the view staying where it was.
+  function scrollToPlace(node, options) {
+    const view = node.closest('.session-view');
+    const box = view?.parentElement;
+    if (box) {
+      const top = box.getBoundingClientRect().top;
+      const seen = [...view.children].find((child) => child.getBoundingClientRect().bottom > top);
+      const before = seen?.getBoundingClientRect().top;
+      view.classList.add('draw-all');
+      if (seen) box.scrollTop += seen.getBoundingClientRect().top - before;
+      clearTimeout(view.drawAllTimer);
+      const done = () => { clearTimeout(view.drawAllTimer); box.removeEventListener('scrollend', done); view.classList.remove('draw-all'); };
+      if (options.behavior === 'smooth') box.addEventListener('scrollend', done);
+      view.drawAllTimer = setTimeout(done, options.behavior === 'smooth' ? 3000 : 200);
+    }
+    node.scrollIntoView(options);
+  }
+
+  function messageRow(className) {
+    const row = el('div', className);
+    messageHeights.observe(row);
+    return row;
+  }
+
   function clearRetry(session) {
     session.retryNotice?.remove();
     session.retryNotice = null;
@@ -3629,7 +3673,9 @@
     if (pendingRender.size > 1) return;
     requestAnimationFrame(() => {
       for (const item of pendingRender) {
+        const wasEmpty = isEmptyText(item.node);
         item.node.innerHTML = renderMarkdown(item.text);
+        if (wasEmpty) regroupAround(item.node);   // the first words end the run of steps before them
         showProjectImages(item.session, item.node);
       }
       pendingRender.clear();
@@ -3659,6 +3705,18 @@
   }
 
   const chatFollow = followScroll($('messages'));
+  // The height each message had when it was last drawn, for while it is off screen (style.css content-visibility). The
+  // browser's own memory of it is lost when the chat leaves the page or is laid out again (relayoutChat). Messages
+  // drawn for the first time change the chat's height, so the end is followed here too.
+  const messageHeights = new ResizeObserver((entries) => {
+    let drawn = false;
+    for (const { target, contentRect } of entries) {
+      if (!contentRect.height || !target.firstElementChild?.checkVisibility({ contentVisibilityAuto: true })) continue;
+      if (!target.style.containIntrinsicHeight) drawn = true;
+      target.style.containIntrinsicHeight = `auto ${contentRect.height}px`;
+    }
+    if (drawn) scrollToEnd();            // not when a step is opened by hand
+  });
   function scrollToEnd(force) {
     const messages = $('messages');
     if (force) chatFollow.follows = true;
@@ -4476,6 +4534,8 @@
   let viewerReturn = null;
   let viewerImages = [];
   let viewerImageIndex = -1;
+  let viewerItem = null;
+  let viewerRequest = 0;                   // a file still loading when another one is opened, or the chat changes, is dropped
   function attachmentLocation(file) {
     if (!file) return null;
     const windows = navigator.userAgent.includes('Windows');
@@ -4719,7 +4779,7 @@
     attachSelection(selection.text);
   });
 
-  // Right click on a message: Copy (the selection), Copy message, Attach selection as context, Pin as chapter
+  // Right click on a message: Copy (the selection), Copy link (on a web link), Copy message, Attach selection as context, Pin as chapter
   // and Fork from here. Images and file links have their own menus.
   document.addEventListener('contextmenu', (event) => {
     if (event.defaultPrevented || event.target.closest?.('a.md-file-link, img, video, audio')) return;
@@ -4732,6 +4792,8 @@
     const pinned = session && message && chapterAt(session, message.node);
     const items = [];
     if (selection) items.push({ label: 'Copy', key: WINDOWS_KEYS ? 'Ctrl+C' : '⌘C', run: () => copyText(selection.text) });
+    const link = event.target.closest?.('a[href]')?.getAttribute('href');
+    if (/^https?:/i.test(link || '')) items.push({ label: 'Copy link', run: () => copyText(link) });
     if (message?.text) items.push(...(items.length ? [{ separator: true }] : []), { label: 'Copy message', run: () => copyText(message.text) });
     const more = [];
     if (selection) more.push({ label: 'Attach selection as context', key: WINDOWS_KEYS ? 'Ctrl+Shift+L' : '⇧⌘L', run: () => attachSelection(selection.text) });
@@ -4790,7 +4852,7 @@
     renderChapters(session);
   }
   function jumpToChapter(node) {
-    node.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    scrollToPlace(node, { block: 'start', behavior: 'smooth' });
     node.classList.remove('chapter-flash');
     requestAnimationFrame(() => node.classList.add('chapter-flash'));
   }
@@ -4816,7 +4878,10 @@
     }))]);
   }
 
-  async function showAttachment(item, images = [item]) {
+  // at: where a viewer that comes back with its chat was left (scroll, and the time of a video or audio).
+  async function showAttachment(item, images = [item], at = null) {
+    const request = ++viewerRequest;
+    viewerItem = item;
     viewerImages = images;
     viewerImageIndex = images.indexOf(item);
     const where = attachmentLocation(item.path);
@@ -4835,6 +4900,7 @@
       body.replaceChildren(Object.assign(el('img'), { src: `data:${item.mediaType};base64,${item.data}`, alt: item.name }));
     } else if (item.kind === 'skill') {
       const skill = await window.desk.skills.read(item.id).catch((error) => ({ error: error.message }));
+      if (request !== viewerRequest) return;
       body.replaceChildren(skill?.text ? el('pre', 'viewer-text', escapeHtml(skill.text)) : el('p', 'viewer-note', escapeHtml(`Cannot show this skill${skill?.error ? `: ${skill.error}` : ''}.`)));
     } else if (item.kind === 'quote') {
       body.replaceChildren(el('pre', 'viewer-text', escapeHtml(item.text)));
@@ -4844,15 +4910,17 @@
       body.replaceChildren(el('p', 'viewer-note', 'Loading…'));
       const media = MEDIA_FILE.test(where[1]) ? await window.desk.files.media(...where).catch(() => null) : null;
       if (media) {
-        if ($('viewer-name').textContent !== item.name) return;
-        body.replaceChildren(Object.assign(el(media.kind, `media-player ${media.kind}`), { src: media.url, controls: true, autoplay: true }));
+        if (request !== viewerRequest) return;
+        const player = Object.assign(el(media.kind, `media-player ${media.kind}`), { src: media.url, controls: true, autoplay: !at });
+        if (at?.time) player.addEventListener('loadedmetadata', () => { player.currentTime = at.time; }, { once: true });
+        body.replaceChildren(player);
         if ($('viewer').hidden) viewerReturn = document.activeElement;
         $('viewer').hidden = false;
         $('viewer-close').focus();
         return;
       }
       const preview = await window.desk.files.preview(...where).catch((error) => ({ kind: 'error', error: error.message }));
-      if ($('viewer-name').textContent !== item.name) return;      // another attachment was opened meanwhile
+      if (request !== viewerRequest) return;      // another attachment was opened meanwhile
       if (preview?.kind === 'text') body.replaceChildren(el('pre', 'viewer-text', escapeHtml(preview.text)));
       else if (preview?.kind === 'image') body.replaceChildren(Object.assign(el('img'), { src: `data:${preview.mediaType};base64,${preview.data}`, alt: item.name }));
       else body.replaceChildren(el('p', 'viewer-note', escapeHtml(
@@ -4863,9 +4931,27 @@
     if ($('viewer').hidden) viewerReturn = document.activeElement;
     $('viewer').hidden = false;
     $('viewer-close').focus();
+    if (at) Object.assign(body, { scrollTop: at.top, scrollLeft: at.left });
+  }
+
+  function stashViewer(id) {
+    viewerRequest += 1;
+    if ($('viewer').hidden) return;
+    const body = $('viewer-body');
+    openViewers.set(id, { item: viewerItem, images: viewerImages,
+      at: { top: body.scrollTop, left: body.scrollLeft, time: body.querySelector('video, audio')?.currentTime || 0 } });
+    viewerReturn = null;                   // the chat being opened takes the focus
+    closeViewer();
+  }
+  function restoreViewer(id) {
+    for (const key of openViewers.keys()) if (key !== null && !state.sessions.has(key)) openViewers.delete(key);
+    const saved = openViewers.get(id);
+    openViewers.delete(id);
+    if (saved) showAttachment(saved.item, saved.images, saved.at);
   }
 
   function closeViewer() {
+    viewerRequest += 1;
     if ($('viewer').hidden) return;
     closeMenu();
     $('viewer').hidden = true;
@@ -4874,6 +4960,7 @@
     viewerReturn = null;
     viewerImages = [];
     viewerImageIndex = -1;
+    viewerItem = null;
   }
 
   $('viewer-close').onclick = closeViewer;
@@ -5215,8 +5302,8 @@
       else localStorage.removeItem('draftProvider');
     } catch { /* not kept */ }
   };
-  // Settings → AI "Use the last model": new chats start with the AI the last chat started or switched to, else the
-  // Default one. Chats already made keep their own AI.
+  // Settings → AI "Use the last model": new chats start with the AI picked last in the AI menu (sent or not) or
+  // the last chat started with, else the Default one. Chats already made keep their own AI.
   const rememberLastProvider = (id) => {
     try { if (id) localStorage.setItem('lastProvider', id); } catch { /* not kept */ }
   };
@@ -5226,6 +5313,14 @@
       if (id && canChat(id)) return id;
     }
     return state.settings.activeProvider;
+  };
+  // An AI picked in the AI menu, in any chat or on the new-chat screen: remembered at once, not with the next message.
+  // An older pick kept for the new-chat screen gives way to it.
+  const pickedProvider = (id) => {
+    rememberLastProvider(id);
+    if (!state.settings?.useLastModel) return;
+    chooseDraftProvider('');
+    state.draft.provider = newChatProvider();
   };
   // A chat started from the draft: the next new chat gets the default AI again, however it is opened (New session,
   // a folder's +, closing the last chat). Resetting only the stored choice left the AI picked by hand in the draft.
@@ -5341,6 +5436,7 @@
     const thinking = thinkingFor(provider);
     if (!session || session.status === 'ended' || session.status === 'error') {
       state.draft.provider = provider;
+      pickedProvider(provider);
       if (!session) chooseDraftProvider(provider);
       state.draft.thinking = thinking;
       if (session) session.thinking = thinking;
@@ -5359,7 +5455,7 @@
     state.draft.thinking = thinking;
     if (active() === session) showThinking(thinking, provider);
     session.provider = result.provider;
-    rememberLastProvider(result.provider);
+    pickedProvider(result.provider);
     session.model = '';
     // Between GPT and Claude the chat goes on as the other engine's own chat: its id comes with its first event.
     session.store = result.store ?? undefined;
@@ -5453,6 +5549,7 @@
     if (name === 'multi') renderMultiList();
     if (name === 'plugins') renderPlugins();
     if (name === 'licenses') renderLicenses();
+    if (name === 'about') window.desk.updates.info().then(showUpdates);
     if (name === 'notifications') renderNotifications();
     requestAnimationFrame(() => { for (const panel of document.querySelectorAll('#settings-dialog .tab-panel')) markScroll(panel); });
     // What is already known shows at once; reading the plans again (Claude Code's /usage) can take many seconds,
@@ -5462,6 +5559,79 @@
       refreshUsage();
     }
   }
+
+  // ---------------------------------------------------------------- updates (Settings → About, the app's name)
+
+  let updateInfo = null;
+  let updateProblem = false;
+  let updateChecking = false;
+  function showUpdates(info) {
+    updateInfo = info;
+    const day = (time, more) => new Date(time).toLocaleDateString(window.i18n.language, { day: 'numeric', month: 'long', year: 'numeric', ...more });
+    const status = updateChecking ? 'Checking for updates…'
+      : updateProblem ? 'Could not check for updates. Try again later.'
+        : info.latest ? 'New version available:'
+          : info.checkedAt ? 'You have the latest version.' : 'Updates have not been checked yet.';
+    const values = {
+      version: info.version,
+      installed: day(info.installedAt),
+      checked: info.checkedAt ? day(info.checkedAt, { hour: '2-digit', minute: '2-digit' }) : '—',
+      status: window.i18n.t(status),
+      latest: info.latest && !updateChecking && !updateProblem ? info.latest : '',
+    };
+    for (const node of document.querySelectorAll('[data-update]')) node.textContent = values[node.dataset.update];
+    for (const node of document.querySelectorAll('[data-update-new]')) node.hidden = !info.latest;
+    for (const node of document.querySelectorAll('[data-update-none]')) node.hidden = !!info.latest;
+    // A known new version leaves nothing to ask for by hand; the daily check still finds one newer than it.
+    for (const button of document.querySelectorAll('[data-update-check]')) {
+      button.hidden = !!info.latest;
+      button.disabled = updateChecking;
+    }
+    $('update-dot').hidden = !info.latest || info.skipped;
+  }
+  function toggleUpdatePop(open) {
+    $('update-pop').hidden = !open;
+    $('app-about').setAttribute('aria-expanded', String(open));
+  }
+  // Opens by itself once a day while a new version waits. Under an open dialog it would not be seen, so the
+  // reminder is kept for the next hourly message.
+  function remindUpdate(info) {
+    if (!updateChecking) showUpdates(info);
+    if (!info.due || document.querySelector('dialog[open]')) return;
+    toggleUpdatePop(true);
+    window.desk.updates.reminded();
+  }
+  async function checkUpdates() {
+    updateChecking = true;
+    showUpdates(updateInfo);
+    const result = await window.desk.updates.check();
+    updateChecking = false;
+    updateProblem = !result.ok;
+    showUpdates(result);
+  }
+  $('app-about').onclick = async () => {
+    if (!$('update-pop').hidden) return toggleUpdatePop(false);
+    showUpdates(await window.desk.updates.info());
+    toggleUpdatePop(true);
+  };
+  $('update-skip').onclick = async () => {
+    showUpdates(await window.desk.updates.skip());
+    toggleUpdatePop(false);
+  };
+  for (const button of document.querySelectorAll('[data-update-check]')) button.onclick = checkUpdates;
+  $('open-github').onclick = () => window.desk.updates.openRepo();
+  for (const button of document.querySelectorAll('[data-update-open]')) button.onclick = () => {
+    window.desk.updates.open();
+    toggleUpdatePop(false);
+  };
+  document.addEventListener('mousedown', (event) => {
+    if (!$('update-pop').contains(event.target) && !$('app-about').contains(event.target)) toggleUpdatePop(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') toggleUpdatePop(false);
+  });
+  window.desk.updates.onChanged((info) => { updateProblem = false; remindUpdate(info); });
+  window.desk.updates.info().then(showUpdates);
 
   // ---------------------------------------------------------------- Licenses (Settings → Licenses)
 
@@ -6399,7 +6569,7 @@
   const MAIN_ROLES = [
     ['planning', 'Planner', 'Planner leads the chat and coordinates: splits the request into steps, gives each step to the AI with that role, checks the results and puts them together. Steps of the roles it holds itself (code, tests, …) it does itself. One AI per team, instead of Leader.'],
     ['leader', 'Leader', 'Leader leads the chat and works on its own, like a single AI: code, files, commands, tests. It makes no plan up front and asks the other AIs to do the work of the roles chosen for them (images, video, speech, music, …) when the work needs it. One AI per team, instead of Planner.'],
-    ['advisor', 'Advisor', 'Advisor does not lead the chat. It works like Claude\'s advisor tool: any AI of the team calls it before substantive work, when stuck, when changing approach and before it reports, and Model Loom forwards that AI\'s whole transcript with each call. It answers from the transcript without tools and never edits files; only the lead\'s questions, which come without a transcript, let it read files. One AI per team, works with Planner or Leader.'],
+    ['advisor', 'Advisor', 'Advisor does not lead the chat. Any AI of the team, and the lead too, asks it before substantive work, when stuck, when changing approach and before it reports. When both AIs are Claude models on the same account, this is Claude\'s own advisor tool. For any other pair Model Loom runs the advisor: it forwards the whole transcript with the newest pictures, and asks for a strict final check only on risky work (parsers, data, security). The advisor never edits files. One AI per team, works with Planner or Leader.'],
   ];
   // Loom: the team modes, right of the main roles. Every AI of the team holds the mode, one of them the Leader.
   const WEAVE_TEXT = ['On every message, all the AIs start at once and each makes its own full version: the Leader in the project, the others in their own copies of it, with code and checks. Then the Leader gets the differences and the other versions, and joins the better solutions of all.',
@@ -7178,7 +7348,7 @@
     const found = needle && findInChat(session, needle);
     if (found) {
       const marks = markText(found.step || found.node, needle);
-      (marks[0] || found.step || found.node).scrollIntoView({ block: 'center' });
+      scrollToPlace(marks[0] || found.step || found.node, { block: 'center' });
       found.node.classList.add('chapter-flash');
     }
   }
@@ -7415,13 +7585,14 @@
     document.documentElement.style.setProperty(`--${name}`, value);
     try { localStorage.setItem(name, value); } catch { /* not remembered */ }
   }
+  const SIDEBAR_MIN = 290;               // style.css --sidebar-min
   restoreWidth('sidebar-width');
   restoreWidth('panel-width');
   $('sidebar-resize').addEventListener('mousedown', (event) => {
     event.preventDefault();
     const startX = event.clientX;
     const startWidth = document.querySelector('.sidebar').offsetWidth;
-    const move = (e) => rememberWidth('sidebar-width', `${Math.min(Math.max(200, startWidth + e.clientX - startX), 480)}px`);
+    const move = (e) => rememberWidth('sidebar-width', `${Math.min(Math.max(SIDEBAR_MIN, startWidth + e.clientX - startX), 480)}px`);
     const up = () => {
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);

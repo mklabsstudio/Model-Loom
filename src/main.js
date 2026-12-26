@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, session as electronSession, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, session as electronSession, shell, Tray } from 'electron';
 import { forkSession, getSessionInfo, getSessionMessages, listSessions, query, renameSession, tagSession } from '@anthropic-ai/claude-agent-sdk';
 import { agentBaseUrl, CONTEXT_WINDOW_HEADER, MAX_THINKING_HEADER, OLD_THINKING_HEADER, REPLY_CAP, REPLY_ROOM_HEADER, setSpeedLog, setTemplateDir, trimsHistory } from './relay.js';
 import { COMPACT_SHARE_HEADER } from './relay-compact.js';
@@ -19,10 +19,11 @@ import { sweepCopies } from './multi-weave-copy.js';
 import { skillCatalog } from './codex-tools.js';
 import { CodexUsage } from './codex-usage.js';
 import { ClaudePlan, eventWindows } from './claude-plan.js';
-import { activeChain, compressFile, readChat, TOO_LONG } from './compress.js';
+import { activeChain, chatFileHas, compressFile, readChat, TOO_LONG } from './compress.js';
 import { ChatTextIndex, findInTexts } from './chat-search.js';
 import { historyDetailsServer, recallHistory } from './history-recall.js';
 import { recentTalk } from './multi-panel.js';
+import { nativeAdvisorModel } from './multi-advisor.js';
 import { historyImageServer } from './history-images.js';
 import { coalesce } from './coalesce.js';
 import { listedChatFolder } from './chat-folder.js';
@@ -30,7 +31,7 @@ import { lineTimes } from './line-times.js';
 import { withNotices } from './chat-notices.js';
 import { claudeEntries, codexItems, findRollout, historyTokens, rolloutMessages, writeClaudeChat } from './transcript.js';
 import { activeSessionFor, continueChat, conversationFor, prepareCodexItems, visibleChats } from './chat-continuity.js';
-import { coldHistory, fitChat, fitChatInPlace, isContextOverflow, restoreCompactedHistory, trimChatFile } from './context-compression.js';
+import { coldHistory, COMPACTED_IN_PLACE, fitChat, fitChatInPlace, isContextOverflow, restoreCompactedHistory, trimChatFile } from './context-compression.js';
 import { deferredSession } from './deferred-session.js';
 import {
   addCodexModels, buildEnv, chatProviderId, claudeVersionName, firstChatProvider, followsClaudeAlias, knownProvider, renameClaudeAliases, reorder, limitEnv, limitsPrompt, loadSettings, multiById, parseEnvText, providerById, pruneMultis, saveSettings, thinkingCapOf, growthLimitsOf, upsertMulti, upsertProvider, withProvider,
@@ -63,6 +64,7 @@ import { economyReminder, ECONOMY_MEMBER } from './economy.js';
 import { appMenuTemplate } from './app-menu.js';
 import { delegatesIn, matchTeamChats } from './team-backfill.js';
 import { ContextWindows, runtimeTokenLimits } from './context.js';
+import { RELEASES_PAGE, REPO_PAGE, Updates } from './updates.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // The renderer's 46px header includes a 1px bottom border. Leave that row below the native caption buttons.
@@ -677,6 +679,7 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
         usageChanged();
         return !!now && now.used >= now.limit;
       },
+      spent: (providerId, tokens) => { if (addUsage(providerId, tokens)) usageChanged(); },
     },
     cwd: folder,
     nameOf,
@@ -720,6 +723,8 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
       return prepared.resume;
     },
     hasServer,
+    // A Claude AI advised by a Claude AI uses Claude's own advisor tool; any other pair, Model Loom's (multi.js).
+    nativeAdvisor: (executorId, advisorId) => nativeAdvisorModel(providerById(settings, executorId), providerById(settings, advisorId), agentEnv(executorId)),
     tools: settings.leanTools !== false ? LEAN_TOOLS : undefined,
     settingSources: ['user', 'project', 'local'],
     plugins,
@@ -808,6 +813,14 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
   // A first image after the server loads its model can take minutes.
   // A video takes many minutes.
   if (media && !env.MCP_TOOL_TIMEOUT) env.MCP_TOOL_TIMEOUT = String(2 * 60 * 60 * 1000);
+  // Provider instructions follow the shared rules; the team's routing contract comes last.
+  const rules = [rulesPrompt(alwaysOf('rules'), team ? ruleFits(multi, team.lead.provider) : undefined), alwaysSkillsPrompt(team ? team.leadSkills(alwaysOf('skills')) : alwaysOf('skills'), claudeSkills), chosen?.instructions, limitsPrompt(limits), team && rulesText(team.lead.rules), team && team.leadPrompt(), toolAccess.prompt(), settingsPrompt()].filter(Boolean).join('\n\n');
+  const leadAdvisorModel = team?.nativeAdvisor(team.lead);
+  if (team) {
+    // What the Advisor gets with the lead's question: the chat as saved, and what the lead works under.
+    team.leadInstructions = rules;
+    team.leadLog = () => session.sdkSessionId ? originalChain({ sessionId: session.sdkSessionId, store: session.store, cwd: session.cwd }) : null;
+  }
   const session = new AgentSession({
     queryFactory,
     id,
@@ -826,11 +839,10 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
     plugins,
     skills: team ? team.leadSkills(skills, knownSkills) : skills,
     ...(chosen?.format === 'codex' ? { skillCatalog: catalog() } : {}),
-    sdkSettings,
+    sdkSettings: leadAdvisorModel ? { ...sdkSettings, advisorModel: leadAdvisorModel } : sdkSettings,
     toolAccess,
     mcpServers: toolAccess.servers,
-    // Provider instructions follow the shared rules; the team's routing contract comes last.
-    rules: [rulesPrompt(alwaysOf('rules'), team ? ruleFits(multi, team.lead.provider) : undefined), alwaysSkillsPrompt(team ? team.leadSkills(alwaysOf('skills')) : alwaysOf('skills'), claudeSkills), chosen?.instructions, limitsPrompt(limits), team && rulesText(team.lead.rules), team && team.leadPrompt(), toolAccess.prompt(), settingsPrompt()].filter(Boolean).join('\n\n'),
+    rules,
     turnReminder: () => [economy(), team?.weaveNote()].filter(Boolean).join('\n\n'),
     toolPolicy: team ? (input) => team.guardLeadTool(input) : undefined,
     repeatHint: team?.chatMembers().length ? 'If the next step belongs to a team member (code goes to the code member), hand it over now with mcp__multi__delegate and a complete brief.' : '',
@@ -867,6 +879,7 @@ async function createAgent({ id, cwd: folder, permissionMode, thinking, resume, 
       noteCreditsOnly(providerById(settings, chosen?.id), event);
       if (event.type === 'result' && !event.is_error) void compressWhenIdle(id, session);
       if (event.type === 'assistant') countSpent(session, event);
+      if (event.type === 'stream_event') team?.countAdvisor(event.event);
       // Claude Code says where the plan's limits are now; without numbers the ring asks again.
       if (event.type === 'rate_limit_event' && reporterOf(providerById(settings, chosen?.id) || {})?.source === 'claude') {
         const windows = eventWindows(event.rate_limit_info, PLAN_WINDOWS);
@@ -916,6 +929,11 @@ ipcMain.handle('session:provider', async (_event, { id, provider, permissionMode
   if (!settings.providers.some((p) => p.id === provider) && !multiById(settings, provider)) return { ok: false, error: 'This AI no longer exists.' };
   // Between GPT (Codex) and Claude the chat is carried over into the other engine's own chat (createAgent).
   const resume = old.sdkSessionId || old.carriedFrom || undefined;
+  // The other AI reads the chat file: a background compaction still writing it is cancelled first.
+  if (old.compacting) {
+    old.query.interrupt().catch(() => {});
+    await old.compacting?.done;
+  }
   let session;
   try {
     session = await withChatOperation(id, async (signal) => {
@@ -1380,12 +1398,18 @@ const idleCompressions = new Map();   // chat id → { done, show }: the compres
 // After a turn the chat is compressed while the user reads the answer (a local server is idle then), from 10% below
 // the point at which the next message would compress it, so that message is sent at once. It shows only when the
 // user writes before it ends; a failed one is tried again, with its error, by that message (session:send).
+// Claude's own models are compacted by Claude Code in the same session, unseen: a message sent meanwhile just waits.
 async function compressWhenIdle(id, session) {
   if (idleCompressions.has(id) || chatOperations.has(id) || !session.sdkSessionId || isCodexChat(session.sdkSessionId)) return;
   const usage = await session.contextUsage().catch(() => null);
   const window = Number(usage?.maxTokens) || 0;
   if (!window || !(usage.totalTokens >= compactPoint(providerById(settings, session.aiId), window) - window * 0.1)) return;
   if (sessions.get(id) !== session || session.busy || chatOperations.has(id) || idleCompressions.has(id)) return;
+  if (compactsItself(providerById(settings, session.aiId))) {
+    const done = session.compactInBackground().finally(() => idleCompressions.delete(id));
+    idleCompressions.set(id, { done, show: () => {} });
+    return;
+  }
   let text = 'Compressing chat context…';
   let shown = false;
   const show = () => send('session:event', { id, event: { type: 'multi_progress', agent: 'Model Loom', text } });
@@ -1493,7 +1517,7 @@ async function sendInLine({ id, text, attachments }, stops) {
           ? historyTokens(getCodexHistory().read(session.sdkSessionId)?.messages || [])
           : savedFile ? historyTokens(activeChain(readChat(savedFile)), { trimmed: trimsHistory(ai), window }) : 0);
         const point = isCodexChat(session.sdkSessionId) ? window * compactShare(ai) : compactPoint(ai, window);
-        if (compactCommand || (window && used + extra >= point)) session = await compressRunningChat(id, session, signal);
+        if (compactCommand || (!compactsItself(ai) && window && used + extra >= point)) session = await compressRunningChat(id, session, signal);
       }
       signal.throwIfAborted();
       if (compactCommand) {
@@ -1605,7 +1629,7 @@ ipcMain.handle('server:check', async (_event, { provider } = {}) => {
 });
 ipcMain.handle('session:permission', (_event, { id, requestId, allow }) => sessions.get(id)?.answerPermission(requestId, allow));
 ipcMain.handle('session:answer', (_event, { id, requestId, answers }) => sessions.get(id)?.answerQuestion(requestId, answers));
-// The share of the window at which Model Loom compresses a Claude chat before the next message (session:send).
+// The share of the window at which a chat is compacted: by its engine (compactsItself) or before the next message (session:send).
 const compactShare = (ai) => Math.min(ai?.limits?.compactPercent || 80, 80) / 100;
 // Claude Code refuses a request past the window less its reply reserve (at most 20k) and 3k ("Prompt is too long",
 // never sent): on a small window that is below the share, so the compaction point stays under it.
@@ -1613,6 +1637,9 @@ function blockingLimit(ai, window) {
   const output = runtimeTokenLimits(ai?.limits, { tokens: window }).limits.maxOutput;
   return window - Math.min(output || 20000, 20000) - 3000;
 }
+// Claude's and GPT's own engines compact a chat themselves, after an answer or inside a turn, as in their own apps.
+// Model Loom compresses it only on /compact, for another AI, or when it no longer fits the window.
+const compactsItself = (ai) => ai?.format === 'codex' || !ai?.baseUrl;
 const compactPoint = (ai, window) => Math.min(window * compactShare(ai), blockingLimit(ai, window) - 1000);
 const MIN_HISTORY = 4000;   // tokens: a history budget below this cannot hold a summary and the newest steps
 // Where Claude Code's own compaction is off (DISABLE_AUTO_COMPACT) it says so; the window's card shows Model Loom's point.
@@ -1998,6 +2025,7 @@ function getCodexAccount() {
     codexAccount = new CodexAccount({
       home: path.join(app.getPath('userData'), 'codex'),
       openExternal: url => shell.openExternal(url),
+      idleTimeout: 3 * 60_000,
     });
     codexAccount.on('changed', status => {
       codexUsage.accountChanged(status);
@@ -2670,6 +2698,8 @@ async function prepareChatResume({ sessionId, cwd, store, ai, force, modelSwitch
   const sourceCodex = isCodexChat(sessionId);
   const targetCodex = ai?.format === 'codex';
   const targetWindow = contextWindow || await aiWindow(ai);
+  // A chat that stays on an engine which compacts it itself only has to fit the window.
+  const share = compactsItself(ai) && !modelSwitch ? 1 : 0.65;
   signal?.throwIfAborted();
   // A server behind the relay is sent its chat trimmed already (trim-history.js trimRequest).
   if (sourceCodex !== targetCodex) {
@@ -2713,7 +2743,7 @@ async function prepareChatResume({ sessionId, cwd, store, ai, force, modelSwitch
   try {
     if (sourceCodex) {
       // Existing Codex threads can resume directly unless an explicit compression is required.
-      if (targetCodex && !force && targetWindow && historyTokens(getCodexHistory().read(sessionId)?.messages || []) <= targetWindow * 0.65) return { resume: sessionId, store };
+      if (targetCodex && !force && targetWindow && historyTokens(getCodexHistory().read(sessionId)?.messages || []) <= targetWindow * share) return { resume: sessionId, store };
       const converted = claudeFromCodex(sessionId);
       fork = converted.sessionId;
       file = converted.file;
@@ -2722,7 +2752,7 @@ async function prepareChatResume({ sessionId, cwd, store, ai, force, modelSwitch
       file = findChatFile(store, sessionId);
       if (!file) throw new Error('The chat file was not found.');
       const chain = activeChain(readChat(file));
-      const needsCompression = force || (targetWindow ? historyTokens(chain, { trimmed: trimsHistory(ai), window: targetWindow }) > targetWindow * 0.65 : !mayTrim && !relayTarget);
+      const needsCompression = force || (targetWindow ? historyTokens(chain, { trimmed: trimsHistory(ai), window: targetWindow }) > targetWindow * share : !mayTrim && !relayTarget);
       const trim = mayTrim && coldHistory(chain, { modelSwitch, model: ai?.model });
       // A server behind the relay gets its older steps trimmed in each request, not in a fork: the chat itself stays
       // whole, and is what the history search reads once the requests are long enough to be trimmed.
@@ -3173,6 +3203,30 @@ ipcMain.handle('storage:delete-chats', async (_event, { ids } = {}) => {
   return { ...storageInfo(), deleted: chats.length, settings };
 });
 
+// Settings → About and the window at the app's name in the sidebar.
+let updates = null;
+function startUpdates() {
+  updates = new Updates({
+    file: path.join(app.getPath('userData'), 'updates.json'),
+    version: app.getVersion(),
+    fetch: (url, options) => net.fetch(url, options),
+  });
+  if (!app.isPackaged) return;            // a development run asks GitHub only on the button
+  // Hourly, so a Mac that slept through the day still asks soon after it wakes; GitHub is asked once a day.
+  const tick = async () => {
+    if (updates.checkDue()) await updates.check();
+    send('updates:changed', updates.info());
+  };
+  setTimeout(tick, 10_000);
+  setInterval(tick, 60 * 60 * 1000);
+}
+ipcMain.handle('updates:info', () => updates.info());
+ipcMain.handle('updates:check', () => updates.check());
+ipcMain.handle('updates:skip', () => updates.skip());
+ipcMain.handle('updates:reminded', () => updates.reminded());
+ipcMain.handle('updates:open', () => shell.openExternal(RELEASES_PAGE));
+ipcMain.handle('updates:open-repo', () => shell.openExternal(REPO_PAGE));
+
 // Settings → Licenses: the list scripts/licenses.mjs writes, and the license files Electron ships in the app
 // (in development they are in node_modules/electron/dist).
 ipcMain.handle('licenses:info', () => JSON.parse(fs.readFileSync(path.join(here, 'licenses.json'), 'utf8')));
@@ -3242,7 +3296,9 @@ ipcMain.handle('history:messages', async (_event, { sessionId, cwd, store }) => 
   if (isCodexChat(sessionId)) return withNotices(loadNotices()[sessionId], getCodexHistory().read(sessionId)?.messages || []);
   const saved = await withConfigDir(() => getSessionMessages(sessionId, { dir: cwd }), store).catch(() => []);
   const file = findChatFile(store, sessionId);
-  const messages = file ? restoreCompactedHistory(readChat(file), saved) : saved;
+  // Only a chat compacted in place has history to bring back from its file (restoreCompactedHistory); the others are
+  // not read a second time, which for a long chat took hundreds of MB.
+  const messages = file && COMPACTED_IN_PLACE.some((mark) => chatFileHas(file, mark)) ? restoreCompactedHistory(readChat(file), saved) : saved;
   const times = await chatTimes(store, cwd, sessionId);
   return withNotices(loadNotices()[sessionId], messages.map((m) => ({ ...times.get(m.uuid), ...m, time: times.get(m.uuid)?.time || 0, response: times.get(m.uuid)?.response || '' })));
 });
@@ -3492,6 +3548,7 @@ if (primary) {
     setTemplateDir(path.join(app.getPath('userData'), 'warm-templates'));
     setSpeedLog(path.join(app.getPath('userData'), 'relay-speed.jsonl'));
     protocol.handle('desk-media', serveMedia);
+    startUpdates();
     createWindow();
     createTray();
     // An update can move an alias (opus) to a newer version: ask at every start, so the AI's name shows it.

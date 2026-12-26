@@ -36,6 +36,15 @@ contextBridge.exposeInMainWorld('desk', {
     writeImage: (dataUrl) => ipcRenderer.invoke('clipboard:write-image', { dataUrl }),
   },
   migration: () => ipcRenderer.invoke('app:migration'),
+  updates: {
+    info: () => ipcRenderer.invoke('updates:info'),
+    check: () => ipcRenderer.invoke('updates:check'),
+    skip: () => ipcRenderer.invoke('updates:skip'),
+    reminded: () => ipcRenderer.invoke('updates:reminded'),
+    open: () => ipcRenderer.invoke('updates:open'),
+    openRepo: () => ipcRenderer.invoke('updates:open-repo'),
+    onChanged: (handler) => ipcRenderer.on('updates:changed', (_event, info) => handler(info)),
+  },
   licenses: {
     info: () => ipcRenderer.invoke('licenses:info'),
     open: (which) => ipcRenderer.invoke('licenses:open', { which }),

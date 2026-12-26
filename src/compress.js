@@ -25,13 +25,47 @@ const TEXT_MAX = 6000;
 const TOOL_INPUT_MAX = 1200;
 const TOOL_RESULT_MAX = 1500;
 
+// Read in blocks, line by line: the whole file as one string took several times its size in memory (a 70 MB chat: 490 MB).
+const READ_BLOCK = 1024 * 1024;
+function eachLine(file, take) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const block = Buffer.allocUnsafe(READ_BLOCK);
+    let parts = [];                      // the line so far, when it spans blocks
+    const line = (end) => {
+      const whole = parts.length ? Buffer.concat([...parts, end]) : end;
+      parts = [];
+      return take(whole);
+    };
+    for (let read; (read = fs.readSync(fd, block, 0, block.length, null)) > 0;) {
+      let start = 0;
+      for (let at; (at = block.subarray(0, read).indexOf(10, start)) >= 0; start = at + 1) if (line(block.subarray(start, at)) === false) return;
+      if (start < read) parts.push(Buffer.from(block.subarray(start, read)));
+    }
+    if (parts.length) line(Buffer.alloc(0));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function readChat(file) {
   const entries = [];
-  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-    if (!line.trim()) continue;
+  eachLine(file, (bytes) => {
+    const line = bytes.toString('utf8');
+    if (!line.trim()) return;
     try { entries.push(JSON.parse(line)); } catch { /* a line cut by a crash */ }
-  }
+  });
   return entries;
+}
+
+// Whether any line of the chat file holds the text, without parsing it.
+export function chatFileHas(file, text) {
+  let found = false;
+  eachLine(file, (bytes) => {
+    found = bytes.includes(text);
+    return !found;
+  });
+  return found;
 }
 
 // The messages a resumed chat would send, oldest first: from the newest message back along parentUuid to the last

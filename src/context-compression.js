@@ -59,9 +59,20 @@ export async function fitChatInPlace(file, { trimCold = false, ...options }) {
   }
 }
 
-// The SDK returns only the resumed chain. Follow the original parent links for the display history.
+// What Claude Code writes in a chat it compacted itself: inside a turn, or by a /compact Model Loom ran after one
+// (AgentSession.compactInBackground). The user's own /compact runs Model Loom's compressor and leaves no such line.
+const COMPACT_COMMAND = '<command-name>/compact</command-name>';
+const COMPACT_LINE = /^<command-name>\/compact<\/command-name>|^<local-command-std(?:out|err)>Compact/;
+export const COMPACTED_IN_PLACE = ['"modelLoomInPlace"', '"trigger":"auto"', COMPACT_COMMAND];
+
+const compactedByClaude = (entries) => entries.some((entry) => entry.compactMetadata?.trigger === 'auto'
+  || (entry.type === 'user' && typeof entry.message?.content === 'string' && entry.message.content.startsWith(COMPACT_COMMAND)));
+
+// The SDK returns only the resumed chain. Follow the original parent links for the display history. A compaction by
+// Claude Code leaves no trace in it: the summary and the /compact lines are for the model.
 export function restoreCompactedHistory(entries, messages) {
-  if (!entries.some(entry => entry.compactMetadata?.modelLoomInPlace)) return messages;
+  const byClaude = compactedByClaude(entries);
+  if (!byClaude && !entries.some(entry => entry.compactMetadata?.modelLoomInPlace)) return messages;
   const boundary = activeChain(entries)[0];
   if (boundary?.subtype !== 'compact_boundary') return messages;
   const byId = new Map(entries.map(entry => [entry.uuid, entry]));
@@ -79,7 +90,11 @@ export function restoreCompactedHistory(entries, messages) {
     }
     id = entry.parentUuid || entry.logicalParentUuid;
   }
-  return [...archive.reverse(), ...messages];
+  const history = [...archive.reverse(), ...messages];
+  if (!byClaude) return history;
+  const hidden = new Set(entries.filter(entry => entry.isCompactSummary).map(entry => entry.uuid));
+  return history.filter(message => !hidden.has(message.uuid)
+    && !(typeof message.message?.content === 'string' && COMPACT_LINE.test(message.message.content)));
 }
 
 // Settings → General → Trim old steps when the cache is cold. A chat that resumes when the model's prompt cache is

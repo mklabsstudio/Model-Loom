@@ -132,11 +132,15 @@ export class CodexQuery {
         this.lastEpoch = message.loomEpoch || 0;
         if (this.closed) continue;
         if (active && this.turn?.id && !this.toolController.signal.aborted) {
+          const turn = this.turn;
+          turn.asked++;
           try {
-            await this.client.request('turn/steer', { threadId: this.threadId, expectedTurnId: this.turn.id, input: await this.turnInput(message.message.content) });
+            await this.client.request('turn/steer', { threadId: this.threadId, expectedTurnId: turn.id, input: await this.turnInput(message.message.content) });
+            // Sent while Codex compacts after the answer: the same Codex turn goes on, but it is a new answer here.
+            if (turn.answered) Object.assign(turn, { answered: false, texts: [], steps: 0, start: Date.now() });
             this.history?.append(this.publicId, this.options.cwd, { type: 'user', uuid: crypto.randomUUID(), nativeTurnId: this.turn?.id, message: message.message }, this.options.env?.MODEL_LOOM_MEMBER === '1');
             continue;
-          } catch { /* The turn may have just ended; start a fresh one below. */ }
+          } catch { turn.asked--; /* The turn may have just ended; start a fresh one below. */ }
         }
         if (active) await active;
         if (!this.closed && (message.loomEpoch || 0) >= this.minEpoch) active = run(message);
@@ -176,8 +180,8 @@ export class CodexQuery {
         include_permissions_instructions: false, include_environment_context: false,
         // Codex's own skills (imagegen, …) are not Model Loom's: the model would read them before every image.
         'skills.include_instructions': false, web_search: this.options.tools && !this.options.tools.includes('WebSearch') ? 'disabled' : 'live',
-        // Model Loom compresses before a user turn; Codex retains its overflow safeguard.
-        'features.async_compaction': false, model_post_turn_compact_threshold_percent: 0,
+        // Codex compacts its thread itself, right after an answer; inside a long turn its overflow safeguard does.
+        'features.async_compaction': false, model_post_turn_compact_threshold_percent: this.compactPercent,
         ...(this.contextWindow ? { model_context_window: this.contextWindow } : {}) },
       developerInstructions: [typeof systemPrompt === 'string' ? systemPrompt : systemPrompt?.append,
         claudeMemory(this.options.cwd, this.options.env?.CLAUDE_CONFIG_DIR || undefined),
@@ -227,7 +231,8 @@ export class CodexQuery {
     const done = new Promise((yes, no) => { resolve = yes; reject = no; });
     done.catch(() => {});
     const turn = { resolve, reject, id: null, texts: [], streamed: new Set(), imageTools: new Set(), start, baseline: this.tokenUsage?.total || {}, steps: 0, historyStart,
-      toolCalls: 0, refusedCalls: 0, maxTurnsHit: false };
+      toolCalls: 0, refusedCalls: 0, maxTurnsHit: false,
+      asked: 1, taken: 0, final: false, answered: false };   // user messages sent to and read by the turn; its answer is complete / reported
     this.turn = turn;
     try {
       const result = await this.client.request('turn/start', { threadId: this.threadId, input: await this.turnInput(content), model: this.options.model, ...(this.effort ? { effort: this.effort } : {}) });
@@ -256,7 +261,15 @@ export class CodexQuery {
       }
       this.push({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: thinking ? { type: 'thinking_delta', thinking: p.delta } : { type: 'text_delta', text: p.delta } } });
     }
+    if (method === 'item/completed' && p.item?.type === 'userMessage') turn.taken++;
+    // Codex compacts after the final answer inside the same turn: the answer is done now, the compaction goes on unseen.
+    if (method === 'item/started' && p.item?.type === 'contextCompaction' && turn.final && turn.taken >= turn.asked && !turn.answered) {
+      turn.answered = true;
+      this.push({ type: 'result', subtype: 'success', is_error: false, result: turn.texts.join('\n\n'), num_turns: turn.steps, duration_ms: Date.now() - turn.start });
+    }
+    if (method === 'item/started') turn.final = false;
     if (method === 'item/completed' && p.item?.type === 'agentMessage') {
+      turn.final = p.item.phase === 'final_answer';
       turn.texts.push(p.item.text || '');
       this.push({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
       this.push({ type: 'assistant', message: { id: p.item.id, role: 'assistant', model: this.options.model, content: [{ type: 'text', text: p.item.text || '' }] } }, true);
@@ -291,7 +304,8 @@ export class CodexQuery {
         this.history.save(saved);
       }
       const duration_ms = Date.now() - turn.start;
-      if (turn.maxTurnsHit) {
+      if (turn.answered) { /* reported when the compaction after it began */ }
+      else if (turn.maxTurnsHit) {
         this.push({ type: 'result', subtype: 'error_max_turns', is_error: true, num_turns: turn.toolCalls, duration_ms });
       } else {
         this.push({ type: 'result', subtype: p.turn.status === 'completed' ? 'success' : p.turn.status, is_error: p.turn.status === 'failed',

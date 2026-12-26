@@ -148,7 +148,8 @@ body {
   --header-left-inset: 80px;
   --header-right-inset: 12px;
   --header-nav-min-width: 126px;
-  --sidebar-layout-width: clamp(200px, var(--sidebar-width, 268px), calc(100vw - 480px));
+  --sidebar-min: 290px;        /* the update window fits inside; app.js SIDEBAR_MIN */
+  --sidebar-layout-width: clamp(var(--sidebar-min), var(--sidebar-width, 268px), calc(100vw - 480px));
   --sidebar-progress: 1;
   --sidebar-dock-progress: 1;
   transition: --sidebar-progress 220ms cubic-bezier(.2, .7, .2, 1), --sidebar-dock-progress 220ms cubic-bezier(.2, .7, .2, 1);
@@ -301,6 +302,21 @@ body.sidebar-peek .sidebar-shell { box-shadow: 0 10px 30px rgb(0 0 0 / 0.3); }
    its green dot said nothing about whether a chat's server was up.) */
 .app-badge { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; flex-shrink: 0; box-shadow: 0 0 0 1px var(--border-soft); }
 .app-name { flex: 1; font-weight: 600; font-size: 13.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-about { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 3px 6px 3px 3px; border: none; border-radius: 10px; background: transparent; text-align: left; }
+.app-about:hover, .app-about[aria-expanded="true"] { background: var(--surface-2); filter: none; }
+.app-badge-wrap { position: relative; display: flex; flex-shrink: 0; }
+.update-dot { position: absolute; top: 0; right: 0; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); }
+.update-dot[hidden], [data-update-check][hidden], [data-update-new][hidden], [data-update-none][hidden] { display: none; }
+.update-pop { position: fixed; z-index: 25; left: 10px; bottom: 62px; width: calc(var(--sidebar-min) - 20px); padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); font-size: 13px; }
+.update-pop[hidden] { display: none; }
+.update-pop-head span { color: var(--muted); margin-left: 4px; }
+.update-status { margin: 6px 0 12px; }
+.update-pop-buttons, .about-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.about-head { display: flex; align-items: center; gap: 10px; padding: 2px 0 0 2px; } /* room for the badge ring: the panel clips */
+.about-head h3 { margin: 0; font-size: 16px; }
+.about-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 14px 0; font-size: 13px; }
+.about-facts dt { color: var(--muted); }
+.about-facts dd { margin: 0; }
 #open-settings { width: 38px; height: 38px; padding: 0; display: grid; place-items: center; border-radius: 10px; flex-shrink: 0; }
 .gear-icon { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; }
 
@@ -377,6 +393,13 @@ body.sidebar-peek .sidebar-shell { box-shadow: 0 10px 30px rgb(0 0 0 / 0.3); }
 .caret { color: var(--faint); font-size: 11px; }
 
 .msg { margin: 0 0 20px; }
+/* Messages off screen are not laid out or painted: a third of what a long chat takes in memory. Their heights are kept
+   by app.js (messageHeights), so the scroll bar and the place in the chat stay right. */
+.session-view > .msg { content-visibility: auto; contain-intrinsic-size: auto none auto 160px; }
+/* Such a message no longer shares its outer margins with its first and last parts: without theirs the gaps stay 20px. */
+.session-view > .msg.assistant > :first-child, .session-view > .msg.assistant > .text:first-child > :first-child { margin-top: 0; }
+.session-view > .msg.assistant > :last-child, .session-view > .msg.assistant > .text:last-child > :last-child { margin-bottom: 0; }
+.session-view.draw-all > .msg { content-visibility: visible; contain: layout style paint; }
 .msg.user { display: flex; flex-direction: column; align-items: flex-end; }
 .msg.user .bubble { background: var(--surface-2); border-radius: 16px; padding: 9px 15px; max-width: 82%; min-width: 0; overflow-wrap: anywhere; }
 .bubble-text p { margin: 0.15em 0; }
@@ -707,6 +730,10 @@ details > summary::-webkit-details-marker { display: none; }
 .steps-count { flex-shrink: 0; }
 .steps-last { min-width: 0; max-width: 52ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); }
 .steps-last:empty { display: none; }
+.steps-live { display: none; align-items: center; gap: 8px; flex-shrink: 0; }
+/* The turn is running and these are its latest steps: one "Thinking…" row for all of them, without the progress line. */
+.working > .msg.assistant:is(:last-child, :has(+ .pending:last-child)) > .steps-toggle.latest > .steps-live { display: inline-flex; }
+.working > .msg.assistant:has(> .steps-toggle.latest:not(.open)) + .pending.plain { display: none; }
 
 /* AskUserQuestion card */
 .question-card { margin: 8px 0; padding: 14px 16px 12px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); display: flex; flex-direction: column; gap: 14px; }
@@ -1609,6 +1636,7 @@ dialog.skill-picker { width: min(520px, 92vw); padding: 18px 18px 12px; }
 #settings-dialog .settings-head { flex-shrink: 0; gap: 10px; flex-direction: column; align-items: center; }
 #settings-dialog .settings-head h2 { margin: 0; text-align: center; }
 #settings-dialog .settings-head .tabs { flex-wrap: wrap; max-width: 100%; overflow: visible; justify-content: center; }
+#settings-dialog .settings-head .tab { padding: 5px 8px; }
 .notifications-panel { gap: 0; }
 .notify-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 11px 0; border-bottom: 1px solid var(--border-soft); }
 .notify-row.sub { padding-left: 20px; }

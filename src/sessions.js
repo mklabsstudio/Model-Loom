@@ -519,6 +519,33 @@ export class AgentSession {
     });
   }
 
+  // Claude Code's own /compact in this same session, between turns: the chat does not show it (#compactionEvent).
+  // Resolves when it ends, also when it failed or was cancelled.
+  compactInBackground() {
+    if (!this.compacting) {
+      this.compacting = {};
+      this.compacting.done = new Promise((resolve) => { this.compacting.finish = resolve; });
+      this.queue.push({ type: 'user', message: { role: 'user', content: '/compact' }, parent_tool_use_id: null, session_id: this.sdkSessionId || '', loomEpoch: this.sendEpoch });
+    }
+    return this.compacting.done;
+  }
+
+  // True for a message that belongs to the background compaction. A turn that a finished background task started just
+  // before it passes: its answer comes from a real model and its result has steps.
+  #compactionEvent(message) {
+    if (message.type === 'system') return message.subtype === 'init' || message.subtype === 'status';
+    if (message.type === 'user') return typeof message.message?.content === 'string';
+    if (message.type === 'assistant') return message.message?.model === '<synthetic>';
+    if (message.type !== 'result' || message.num_turns) return false;
+    this.#endCompaction();
+    return true;
+  }
+
+  #endCompaction() {
+    this.compacting?.finish();
+    this.compacting = null;
+  }
+
   async contextUsage() {
     this.contextInfo = await syncContextWindow(this.query, this.refreshContextLimits, this.contextInfo);
     return { ...await this.query.getContextUsage({ detail: 'summary' }), ...this.contextInfo };
@@ -726,6 +753,7 @@ export class AgentSession {
     let carried = { duration: 0, turns: 0 };
     try {
       for await (let message of this.query) {
+        if (this.compacting && this.#compactionEvent(message)) continue;
         this.toolAccess?.observe?.(message);
         const grew = this.growthGuard.observe(message);
         // Persistent reasoning is meant to run for hours: its length is not a reason to ask.
@@ -777,6 +805,7 @@ export class AgentSession {
     } catch (error) {
       this.emit({ type: 'error', message: error?.message || String(error) });
     } finally {
+      this.#endCompaction();
       this.toolAccess?.close?.();
     }
   }

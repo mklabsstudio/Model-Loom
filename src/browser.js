@@ -6,12 +6,18 @@ import { z } from 'zod';
 
 const MAX_TEXT = 20000;
 const MAX_ELEMENTS = 150;
+const UNLOAD_AFTER_MS = 5 * 60_000;    // a page nobody sees or uses is unloaded: one alone holds 100-800 MB
+const RESTORE_WAIT_MS = 15_000;
 
 export class PanelBrowser {
   #view = null;
   #window = null;
   #notify;
   #shown = false;
+  #idleTimer = null;
+  #saved = null;                         // an unloaded page: its history, with form values and scroll place
+  #restoring = null;
+  #bounds = null;
 
   // notify(event): tells the window about navigation and asks it to open the panel.
   constructor(window, notify) {
@@ -35,15 +41,57 @@ export class PanelBrowser {
     });
     this.#view.setVisible(false);
     this.#window.contentView.addChildView(this.#view);
+    if (this.#bounds) this.#view.setBounds(this.#bounds);
+    if (this.#saved) {
+      const saved = this.#saved;
+      this.#saved = null;
+      const restoring = contents.navigationHistory.restore(saved).catch(() => {}).finally(() => {
+        if (this.#restoring === restoring) this.#restoring = null;
+      });
+      this.#restoring = restoring;
+    }
+    this.#touch();
     return this.#view;
+  }
+
+  // Counts the idle time from now: hidden and unused for that long, the page is unloaded.
+  #touch() {
+    clearTimeout(this.#idleTimer);
+    this.#idleTimer = null;
+    if (this.#view && !this.#shown) this.#idleTimer = setTimeout(() => this.#unload(), UNLOAD_AFTER_MS);
+  }
+
+  #unload() {
+    this.#idleTimer = null;
+    const view = this.#view;
+    if (!view || this.#shown || this.#window.isDestroyed()) return;
+    const contents = view.webContents;
+    if (contents && !contents.isDestroyed()) {
+      // Still loading, playing sound or being debugged: in use though not seen.
+      if (contents.isLoading() || contents.isCurrentlyAudible() || contents.isDevToolsOpened()) return this.#touch();
+      const entries = contents.navigationHistory.getAllEntries();
+      if (entries.length) this.#saved = { entries, index: contents.navigationHistory.getActiveIndex() };
+    }
+    this.#view = null;
+    this.#restoring = null;
+    this.#window.contentView.removeChildView(view);
+    if (contents && !contents.isDestroyed()) contents.close();
   }
 
   // The window reports where the panel's page area is, or null when the panel is closed.
   setBounds(rect) {
-    const view = this.#ensure();
+    const wasShown = this.#shown;
     this.#shown = !!rect;
-    if (rect) view.setBounds({ x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) });
-    view.setVisible(this.#shown);
+    if (!rect) {
+      this.#view?.setVisible(false);
+      if (wasShown) this.#touch();
+      return;
+    }
+    this.#bounds = { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
+    const view = this.#ensure();
+    view.setBounds(this.#bounds);
+    view.setVisible(true);
+    this.#touch();
   }
 
   async navigate(input) {
@@ -60,12 +108,20 @@ export class PanelBrowser {
 
   // ---------------------------------------------------------------- agent side
 
-  async #forAgent() {
+  // The page is unloaded only when unused, so each use counts; one unloaded before is loaded again first.
+  async #forAgent({ restore = true } = {}) {
     if (!this.#shown) {
       this.#notify({ type: 'open' });
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
-    return this.#ensure().webContents;
+    const contents = this.#ensure().webContents;
+    this.#touch();
+    if (restore && this.#restoring) {
+      let timer;
+      await Promise.race([this.#restoring, new Promise((resolve) => { timer = setTimeout(resolve, RESTORE_WAIT_MS); })]);
+      clearTimeout(timer);
+    }
+    return contents;
   }
 
   // Page text plus numbered interactive elements; the numbers are stored on the elements so a later
@@ -166,7 +222,7 @@ export class PanelBrowser {
       instructions: 'A browser in the Model Loom side panel that the user sees. Typical loop: browser_navigate, browser_read (text and numbered elements), browser_click / browser_type with those numbers, browser_read again. Use browser_screenshot to check layout or visual results.',
       tools: [
         tool('browser_navigate', 'Open a URL (or a search for plain words) in the side-panel browser.', { url: z.string() },
-          safely(async ({ url }) => { await this.#forAgent(); const page = await this.navigate(url); return text(`Opened ${page.url} — ${page.title}`); })),
+          safely(async ({ url }) => { await this.#forAgent({ restore: false }); const page = await this.navigate(url); return text(`Opened ${page.url} — ${page.title}`); })),
         tool('browser_read', 'Read the current page: URL, title, visible text and numbered interactive elements.', {},
           safely(async () => text(await this.read()))),
         tool('browser_click', 'Click an element by its number from the last browser_read.', { index: z.number().int() },
