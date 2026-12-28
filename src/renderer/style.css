@@ -251,10 +251,13 @@ body.sidebar-peek .sidebar-shell { box-shadow: 0 10px 30px rgb(0 0 0 / 0.3); }
 
 
 .section-title { font-size: 11.5px; color: var(--faint); margin: 18px 10px 6px; font-weight: 500; }
+/* The same gap between folders in every section (Folders, Claude Code, Archived). The rows have a set height that
+   fits the largest name size of Settings → Appearance → Text Size, so the size chosen there does not move them. */
+.chat-list .section-title { box-sizing: border-box; height: 20px; line-height: 20px; }
+.chat-list .section-title.folder-title { margin-top: 10px; }
 /* Categories (Recent, Pinned, Folders, Claude Code, Archived) in bold, above the folder names. */
 .section-title.category-title { font-weight: 700; }
-/* "Folders" above the folder sections, with the fold-all button at its right while the sidebar is hovered. */
-.folders-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: -10px; min-height: 22px; }
+/* The fold-all button at the right of Folders, Claude Code and Archived while the sidebar is hovered. */
 .folders-fold { padding: 2px; color: var(--faint); visibility: hidden; margin-left: auto; }
 .folders-fold .side-icon { width: 16px; height: 16px; }
 .sidebar-shell:hover .folders-fold, .folders-fold:focus-visible { visibility: visible; }
@@ -278,7 +281,7 @@ body.sidebar-peek .sidebar-shell { box-shadow: 0 10px 30px rgb(0 0 0 / 0.3); }
 .list .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list .when { font-size: 11px; color: var(--faint); }
 
-.section-head.sub { padding-left: 12px; margin-top: 2px; }
+.section-head.sub { padding-left: 12px; }
 .section-head.sub .section-toggle { font-size: 11.5px; }
 .list.sub { padding-left: 12px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex-shrink: 0; }
@@ -305,7 +308,7 @@ body.sidebar-peek .sidebar-shell { box-shadow: 0 10px 30px rgb(0 0 0 / 0.3); }
 .app-about { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 3px 6px 3px 3px; border: none; border-radius: 10px; background: transparent; text-align: left; }
 .app-about:hover, .app-about[aria-expanded="true"] { background: var(--surface-2); filter: none; }
 .app-badge-wrap { position: relative; display: flex; flex-shrink: 0; }
-.update-dot { position: absolute; top: 0; right: 0; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); }
+.update-dot { position: absolute; top: 0; right: 0; width: 9px; height: 9px; border-radius: 50%; background: #e5342b; box-shadow: 0 0 0 2px var(--surface); }
 .update-dot[hidden], [data-update-check][hidden], [data-update-new][hidden], [data-update-none][hidden] { display: none; }
 .update-pop { position: fixed; z-index: 25; left: 10px; bottom: 62px; width: calc(var(--sidebar-min) - 20px); padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); font-size: 13px; }
 .update-pop[hidden] { display: none; }
@@ -1470,6 +1473,8 @@ dialog .multi-roles-menu label { flex-direction: row; align-items: center; gap: 
 .multi-roles-menu label:hover { background: var(--surface-2); }
 .multi-roles-menu hr { grid-column: 1 / -1; width: 100%; border: none; border-top: 1px solid var(--border-soft); margin: 4px 0; }
 .multi-custom { margin: 8px 0 2px; }
+.multi-notes { margin-right: auto; }
+.notes-dialog textarea { width: 100%; resize: vertical; max-height: 60vh; font-family: inherit; }
 .multi-lead { font-size: 11px; color: var(--accent); }
 .multi-roles-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; padding: 6px 4px 2px; margin-top: 4px; border-top: 1px solid var(--border-soft); }
 .multi-roles-heading { grid-column: 1 / -1; padding: 2px 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
@@ -1667,12 +1672,17 @@ dialog.skill-picker { width: min(520px, 92vw); padding: 18px 18px 12px; }
 :is(#ai-list, #multi-list) .ai-summary-name { line-height: 1.2; }
 :is(#ai-list, #multi-list) .ai-summary-detail { line-height: 1.25; }
 /* Settings → Multi AI: the (?) after a team's name (teamHelp, app.js) - its AIs and what their roles do, on hover. */
-.team-help { vertical-align: -2px; margin-left: 2px; font-weight: 400; }
+.team-help { vertical-align: 1px; margin-left: 2px; font-weight: 400; }
 .team-help-note { display: none; max-height: 70vh; overflow-y: auto; }
 .team-help:hover .team-help-note, .team-help:focus-visible .team-help-note { display: grid; gap: 8px; }
+.team-help .team-help-note { width: max-content; }      /* over .model-help-note's fixed width */
 .team-help-member { display: grid; gap: 2px; }
 .team-help-member + .team-help-member { border-top: 1px solid var(--border-soft); padding-top: 8px; }
 .team-help-source { color: var(--muted); }
+/* The gap between the mark and its note keeps the hover, so a long note can be reached and scrolled. */
+.team-help:not(.menu-notes):hover::after { content: ''; position: absolute; inset: -8px 0; }
+.menu-notes .team-help-note { pointer-events: none; }
+.notes-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .team-help-name b { font-weight: 600; }
 .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .tab { white-space: nowrap; flex-shrink: 0; }

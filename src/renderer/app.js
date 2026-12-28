@@ -386,13 +386,6 @@
     renderChatList();
   }
 
-  // The row above the folders: its button (shown while the pointer is over the sidebar) folds every open folder,
-  // or opens them all again when all are folded.
-  function foldersHead(keys) {
-    const head = el('div', 'section-title folders-head category-title');
-    head.append(el('span', '', 'Folders'), foldAllButton(keys));
-    return head;
-  }
   // Folds every open sub-folder of keys, or opens them all again when all are folded (Folders, Claude Code, Archived).
   function foldAllButton(keys) {
     const anyOpen = keys.some((key) => !collapsed.has(key));
@@ -546,9 +539,24 @@
     // Pinned folders right under Recent, the last pinned first, even with no chats yet; then the others.
     const byAdded = [...folders.keys()].filter((f) => !pinnedFolders.includes(f)).sort((a, b) => (added[b] || 0) - (added[a] || 0));
     const folderKeys = [...pinnedFolders, ...byAdded].map((folder) => `folder:${folder}`);
-    if (folderKeys.length) nodes.push(foldersHead(folderKeys));
-    for (const folder of pinnedFolders) section(`folder:${folder}`, label(folder), folders.get(folder) || [], folder);
-    for (const folder of byAdded) section(`folder:${folder}`, label(folder), folders.get(folder), folder);
+    // "Folders" folds as a whole by its name, as Claude Code does; its fold-all button folds each folder. Folded, it
+    // keeps what a folded folder keeps: the drafts and the chats that stay in view.
+    if (folderKeys.length) {
+      const at = nodes.length;
+      const shut = collapsed.has('folders');
+      const open = section('folders', 'Folders', shut ? [...folders.values()].flat().sort((a, b) => b.time - a.time) : undefined);
+      if (open) {
+        nodes[at].append(foldAllButton(folderKeys));
+        for (const folder of pinnedFolders) section(`folder:${folder}`, label(folder), folders.get(folder) || [], folder);
+        for (const folder of byAdded) section(`folder:${folder}`, label(folder), folders.get(folder), folder);
+      } else {
+        const draftRows = [...pinnedFolders, ...byAdded].filter((folder) => hasFolderDraft(folder)).map(folderDraftRow);
+        if (draftRows.length) {
+          if (nodes.length === at + 1) nodes.push(el('ul', 'list'));
+          nodes.at(-1).append(...draftRows);
+        }
+      }
+    }
     if (!codeOnTop && claudeCode.length) codeSection();
     if (archived.length) groupedSection('archived', `Archived (${archived.length})`, archived);
     if (!nodes.length) nodes.push(el('div', 'chat-empty', 'No chats yet'));
@@ -866,11 +874,11 @@
   // The folder sections of the sidebar, newest chat first, with the section keys that unfold them.
   function sidebarFolders() {
     const found = new Map();
-    for (const folder of state.settings?.pinnedFolders || []) found.set(folder, [`folder:${folder}`]);
+    for (const folder of state.settings?.pinnedFolders || []) found.set(folder, ['folders', `folder:${folder}`]);
     for (const entry of chatEntries().sort((a, b) => b.time - a.time)) {
       if (entry.archived || !entry.cwd) continue;
       const folder = sectionFolder(entry.cwd);
-      if (!found.has(folder)) found.set(folder, entry.claudeCode ? ['claude-code', `claude-code:${folder}`] : [`folder:${folder}`]);
+      if (!found.has(folder)) found.set(folder, entry.claudeCode ? ['claude-code', `claude-code:${folder}`] : ['folders', `folder:${folder}`]);
     }
     return [...found].map(([folder, keys]) => ({ folder, keys }));
   }
@@ -897,7 +905,7 @@
     const sectionKeys = (now) => {
       const folder = sectionFolder(now.cwd || '');
       return now.archived ? ['archived', `archived:${folder}`] : now.sdkId && state.pinned.has(now.sdkId) ? ['pinned']
-        : now.claudeCode ? ['claude-code', `claude-code:${folder}`] : [`folder:${folder}`];
+        : now.claudeCode ? ['claude-code', `claude-code:${folder}`] : ['folders', `folder:${folder}`];
     };
     const row = () => [...$('chat-list').querySelectorAll('li')].find((li) => li.dataset.chat === id);
     const unfolded = new Set();
@@ -1502,6 +1510,7 @@
   function closeChat(session) {
     window.desk.closeSession(session.id);
     state.sessions.delete(session.id);
+    dropProjectImages(session.cwd);
     // Closed chats must not leave dead destinations in the header's navigation history.
     navIndex -= navHistory.slice(0, navIndex + 1).filter((id) => id === session.id).length;
     navHistory = navHistory.filter((id) => id !== session.id);
@@ -1716,7 +1725,7 @@
       const select = $('ai-select');
       if (select.disabled) return showToast('Wait for the answer to finish to change the AI');
       return openMenu(anchor, [...select.options].filter((o) => !o.disabled).map((option) => ({
-        label: option.textContent, detail: option.title, checked: option.value === select.value,
+        label: option.textContent, detail: option.title, notes: option.dataset.notes, checked: option.value === select.value,
         run: () => {
           if (option.value === select.value) return;
           select.value = option.value;
@@ -1794,7 +1803,7 @@
 
   // ---------------------------------------------------------------- menu
 
-  // Menus: items are { label, run, key?, checked?, detail?, danger?, submenu? } or { separator }. A
+  // Menus: items are { label, run, key?, checked?, detail?, danger?, submenu?, notes? } or { separator }. A
   // submenu opens beside its row on hover; the key letters work while a menu is open.
   let menuItems = [];
   let submenuFor = null;
@@ -1807,6 +1816,7 @@
       const row = el('button', `menu-item${item.checked ? ' checked' : ''}${item.danger ? ' danger' : ''}${item.submenu ? ' has-sub' : ''}`,
         `<span class="menu-label"><span>${escapeHtml(item.label)}</span>${item.detail ? `<small>${escapeHtml(item.detail)}</small>` : ''}</span>${right}`);
       row.type = 'button';
+      if (item.notes) row.querySelector('.menu-label > span').append(' ', notesHelp(item.notes));
       row.onmouseenter = () => onSubmenu(item.submenu ? row : null, item);
       row.onclick = () => {
         if (item.submenu) return onSubmenu(row, item);
@@ -2794,6 +2804,12 @@
   // drops the files it wrote, so a regenerated image shows its new version.
   const projectImages = new Map();     // "<folder>\n<path>" → Promise<{ mediaType, data } | null>
   const imageKey = (cwd, file) => `${cwd}\n${file.replace(/^\.\//, '')}`;
+
+  // A closed chat frees the images of its folder. Another open chat there keeps the ones it shows and reads a file
+  // again only if it draws the image anew.
+  function dropProjectImages(cwd) {
+    for (const key of projectImages.keys()) if (key.startsWith(`${cwd}\n`)) projectImages.delete(key);
+  }
 
   function showProjectImages(session, node) {
     if (!session?.cwd) return;
@@ -5385,6 +5401,7 @@
         option.value = MULTI + m.id;
         option.textContent = m.name;
         option.title = m.members.map((member) => providerName(member.provider)).join(' + ');
+        if (m.notes) option.dataset.notes = m.notes;
         return option;
       }));
     }
@@ -5398,14 +5415,16 @@
     refreshUsage();
   }
 
-  // Windows draws a <select>'s list as a plain system list; there the AI menu opens as the app's own menu instead,
-  // above the chip: the AIs (address · model under each name), then the Multi AI teams. The <select> keeps the value.
-  if (navigator.userAgent.includes('Windows')) {
+  // The system's list of a <select> cannot hold the (?) with a team's notes, so the AI menu opens as the app's own menu,
+  // above the chip: the AIs, then the Multi AI teams, names only. The <select> keeps the value.
+  {
     $('ai-select').addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
       const select = event.currentTarget;
       event.preventDefault();
       event.stopPropagation();                   // the document's mousedown would close the menu at once
       if (select.disabled) return;
+      if (!$('menu').hidden) return closeMenu();
       const items = [{ heading: true, label: window.i18n.t('AI') }];
       for (const option of select.options) {
         if (option.disabled) {
@@ -5413,7 +5432,7 @@
           continue;
         }
         items.push({
-          label: option.textContent, detail: option.title, checked: option.value === select.value,
+          label: option.textContent, notes: option.dataset.notes, checked: option.value === select.value,
           run: () => {
             if (option.value === select.value) return;
             select.value = option.value;
@@ -6599,12 +6618,48 @@
       if (member.rules?.length) item.append(el('span', 'team-help-source', escapeHtml(`${member.rules.length} ${member.rules.length === 1 ? 'rule' : 'rules'}`)));
       note.append(item);
     }
+    if (multi.notes) {
+      const item = el('span', 'team-help-member');
+      item.append(el('span', 'team-help-name', '<b>Notes</b>'), el('span', 'notes-text', escapeHtml(multi.notes)));
+      note.append(item);
+    }
     help.append(el('span', 'model-help-mark', '?'), note);
-    // Under the mark, or above it when the window ends first; inside the window sideways.
+    placeHelp(help, note);
+    return help;
+  }
+
+  // The (?) after a team's name in the AI menu: its notes only. It sits in the menu's row, so a click on it picks nothing.
+  function notesHelp(notes) {
+    const help = el('span', 'model-help team-help menu-notes');
+    const note = el('span', 'model-help-note team-help-note');
+    note.append(el('span', 'notes-text', escapeHtml(notes)));
+    help.append(el('span', 'model-help-mark', '?'), note);
+    help.onclick = (event) => event.stopPropagation();
+    // Beside the menu, so it covers no row; the wheel over the mark scrolls a long note.
+    help.addEventListener('mouseenter', () => requestAnimationFrame(() => {
+      const menu = help.closest('.menu')?.getBoundingClientRect();
+      if (!menu) return;
+      const left = menu.left - 14;
+      const right = window.innerWidth - menu.right - 14;
+      note.style.maxWidth = `${Math.min(380, Math.max(left, right))}px`;
+      const width = Math.ceil(note.getBoundingClientRect().width);      // as wide as its text, up to the limit
+      note.style.left = `${left >= width ? menu.left - 6 - width : menu.right + 6}px`;
+      note.style.top = `${Math.max(8, Math.min(help.getBoundingClientRect().top - 8, window.innerHeight - note.offsetHeight - 8))}px`;
+    }));
+    help.addEventListener('wheel', (event) => {
+      if (note.scrollHeight <= note.clientHeight) return;
+      event.preventDefault();
+      note.scrollTop += event.deltaY;
+    }, { passive: false });
+    return help;
+  }
+
+  // Puts the note of a (?) under its mark, or above it when the window ends first; inside the window sideways.
+  function placeHelp(help, note) {
     const place = () => {
       const mark = help.getBoundingClientRect();
-      const width = Math.min(380, window.innerWidth - 16);
-      note.style.width = `${width}px`;
+      note.style.maxWidth = `${Math.min(380, window.innerWidth - 16)}px`;
+      const width = Math.ceil(note.getBoundingClientRect().width);      // as wide as its text, up to the limit
       note.style.left = `${Math.max(8, Math.min(mark.left - 8, window.innerWidth - width - 8))}px`;
       note.style.top = `${mark.bottom + 6}px`;
       note.style.maxHeight = '';
@@ -6613,7 +6668,6 @@
     };
     help.addEventListener('mouseenter', () => requestAnimationFrame(place));
     help.addEventListener('focus', () => requestAnimationFrame(place));
-    return help;
   }
 
   // One card per Multi AI: its name, then every AI with a checkbox (in the team) and its roles: a menu of
@@ -6640,6 +6694,7 @@
         <div class="multi-members"></div>
         <p class="error" data-role="error" hidden></p>
         <div class="ai-card-actions">
+          <button type="button" class="ghost small multi-notes" data-role="notes">Add notes</button>
           <button type="button" class="ghost small danger" data-role="remove">Delete</button>
           ${multi.id || editor ? '<button type="button" class="ghost small" data-role="cancel">Cancel</button>' : ''}
           <button type="submit" class="primary small">Save</button>
@@ -6902,6 +6957,23 @@
       for (const r of rows) r.update();
     };
     fill();
+    // Notes open in their own window. Its Save writes them to a saved team at once; a new team gets them with its own Save.
+    let notes = multi.notes || '';
+    const notesButton = card.querySelector('[data-role="notes"]');
+    const showNotes = () => { notesButton.textContent = notes ? 'Edit notes' : 'Add notes'; };
+    showNotes();
+    notesButton.onclick = () => openNotes(notes, async (text) => {
+      if (multi.id) {
+        const saved = state.settings.multis.find((m) => m.id === multi.id);
+        const result = await window.desk.saveMulti({ ...saved, notes: text });
+        if (result.error) return result.error;
+        state.settings = result.settings;
+        renderMultiList();
+        renderAiSelect();
+      }
+      notes = text;
+      showNotes();
+    });
 
     card.querySelector('.ai-summary-name').textContent = multi.name || '';
     if (multi.members?.length) card.querySelector('.ai-summary-name').append(' ', teamHelp(multi));
@@ -6922,7 +6994,7 @@
     card.onsubmit = async (event) => {
       event.preventDefault();
       const name = card.elements.name.value.trim();
-      const result = await window.desk.saveMulti({ id: multi.id, name, members: rows.filter((r) => r.on.checked).map((r) => r.value()) });
+      const result = await window.desk.saveMulti({ id: multi.id, name, notes, members: rows.filter((r) => r.on.checked).map((r) => r.value()) });
       if (result.error) return fail(result.error);
       state.settings = result.settings;
       done();
@@ -6946,6 +7018,23 @@
     return card;
   }
 
+  // The window for a team's notes, over the editor. save(text) returns an error's text, or nothing when it is done.
+  function openNotes(text, save) {
+    const form = $('notes-form');
+    form.elements.notes.value = text;
+    $('notes-error').hidden = true;
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const error = await save(form.elements.notes.value.trim());
+      $('notes-error').textContent = error || '';
+      $('notes-error').hidden = !error;
+      if (!error) $('notes-dialog').close();
+    };
+    $('notes-dialog').showModal();
+    form.elements.notes.focus();
+  }
+  $('notes-cancel').onclick = () => $('notes-dialog').close();
+
   async function openMultiEditor(multi = {}) {
     await loadMultiChoices();
     const card = multiCard(multi, { editor: true });
@@ -6955,7 +7044,10 @@
     card.elements.name.focus();
   }
   $('multi-editor-close').onclick = () => $('multi-editor').close();
-  $('multi-editor').addEventListener('close', () => $('multi-editor-body').replaceChildren());
+  // The close event comes with the next drawn frame: in a covered window that can be after the editor opened again.
+  $('multi-editor').addEventListener('close', () => {
+    if (!$('multi-editor').open) $('multi-editor-body').replaceChildren();
+  });
 
   async function loadMultiChoices() {
     multiRoles = multiRoles || await window.desk.multiRoles();
@@ -7305,6 +7397,7 @@
     for (const session of [...state.sessions.values()]) {
       if (!gone.has(session.sdkId)) continue;
       state.sessions.delete(session.id);
+      dropProjectImages(session.cwd);
       if (state.activeId === session.id) activate(null);
     }
     for (const id of gone) { state.pinned.delete(id); state.unread.delete(id); browser.picked.delete(id); }

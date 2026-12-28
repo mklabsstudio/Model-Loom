@@ -340,7 +340,7 @@ export function addCodexModels(settings, catalog, selected) {
 }
 
 // Adds or changes one Multi AI; an empty id adds a new one. Returns the settings to save.
-export function upsertMulti(settings, { id, name, members }) {
+export function upsertMulti(settings, { id, name, members, notes }) {
   const entry = {
     id: id || crypto.randomUUID(),
     name: (name || '').trim(),
@@ -355,6 +355,8 @@ export function upsertMulti(settings, { id, name, members }) {
         // Code planner as an advisor: no plan up front, short answers when the coder asks; it only reads files.
         ...(m.planMode === 'advisor' && (m.roles || []).includes('code-planning') ? { planMode: 'advisor' } : {}),
       })),
+    // The user's own description of the team, shown in the app only; the AIs do not get it.
+    ...(notes?.trim() ? { notes: notes.trim() } : {}),
   };
   if (!entry.name) throw new Error('Give the Multi AI a name.');
   if (entry.members.length < 2) throw new Error('Choose at least two AIs.');

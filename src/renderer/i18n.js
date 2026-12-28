@@ -114,7 +114,7 @@
   // Licenses tab stays in English in every language: license terms are read as written.
   // A chat's own title is left alone unless it is exactly an interface string ("New session").
   const CONTENT = '.text, .bubble-text, pre, code, .tool-arg, .tool-input, .tool-result, .viewer-text, '
-    + '.server-label, .attachment-name, .skill-editor, figcaption, .md-image-missing, .tasks-list, .licenses-panel, .compact-summary-text';
+    + '.server-label, .attachment-name, .skill-editor, figcaption, .md-image-missing, .tasks-list, .licenses-panel, .compact-summary-text, .notes-text';
   // Text nodes inside a field are its value (what the user typed); its placeholder and title are translated.
   const SKIP = `${CONTENT}, textarea, input`;
   const ATTRS = ['title', 'placeholder', 'aria-label'];

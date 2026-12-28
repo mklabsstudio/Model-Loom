@@ -248,6 +248,18 @@
     <div id="multi-editor-body" class="multi-editor-body"></div>
   </dialog>
 
+  <dialog id="notes-dialog" class="env-dialog notes-dialog" aria-labelledby="notes-dialog-title">
+    <form id="notes-form" method="dialog">
+      <h2 id="notes-dialog-title">Notes</h2>
+      <textarea name="notes" rows="10" aria-labelledby="notes-dialog-title" placeholder="What this team is for, in your own words"></textarea>
+      <p class="error" id="notes-error" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" id="notes-cancel">Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="compress-dialog" class="env-dialog" aria-labelledby="compress-dialog-title">
     <form id="compress-form" method="dialog">
       <h2 id="compress-dialog-title">Compress for AI</h2>

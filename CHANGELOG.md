@@ -1,5 +1,22 @@
 # Model Loom changelog
 
+## 0.4.1
+
+### Added
+
+- Multi AI notes: Add notes in a team's editor keeps your own description of the team. A (?) after the team's name in the AI menu shows it. The notes stay in the app; the AIs do not get them.
+
+### Changed
+
+- Sidebar: "Folders" now folds as a whole by its name, as Claude Code does. The gap between folders is the same in every section.
+- The AI menu opens as the app's own menu on macOS too, as it did on Windows, and lists names only.
+- The mark of a new version in the sidebar is red.
+
+### Fixed
+
+- Less memory: closing or deleting a chat frees the project images it had loaded.
+- The Multi AI editor could come up empty when it was opened again right after closing.
+
 ## 0.4.0
 
 ### Added
