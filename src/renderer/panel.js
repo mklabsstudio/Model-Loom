@@ -607,7 +607,7 @@
       term.xterm.attachCustomKeyEventHandler((event) => {
         if (event.type !== 'keydown') return true;
         const mod = isWindows ? event.ctrlKey && !event.altKey : event.metaKey;
-        const key = event.key.toLowerCase();
+        const key = window.shortcutKey(event);
         if (!mod) return true;
         if (key === 'c' && (!isWindows || event.shiftKey || term.xterm.hasSelection())) {
           event.preventDefault();

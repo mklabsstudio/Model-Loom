@@ -7,6 +7,12 @@
     if (html !== undefined) node.innerHTML = html;
     return node;
   };
+  // The key of a shortcut whatever the keyboard's language: a letter of another alphabet (з, ㅔ) counts as the
+  // Latin one on the same key. Latin layouts keep their own letters (AZERTY, Dvorak).
+  const shortcutKey = window.shortcutKey = ({ key = '', code = '' }) => {
+    if (/^[\x20-\x7e]$/.test(key) || (key.length > 1 && key !== 'Process')) return key.toLowerCase();
+    return code === 'Comma' ? ',' : (/^(?:Key|Digit)(.)$/.exec(code)?.[1] || key).toLowerCase();
+  };
   const state = {
     settings: null,
     sessions: new Map(),
@@ -560,7 +566,7 @@
     if (!codeOnTop && claudeCode.length) codeSection();
     if (archived.length) groupedSection('archived', `Archived (${archived.length})`, archived);
     if (!nodes.length) nodes.push(el('div', 'chat-empty', 'No chats yet'));
-    $('chat-list').replaceChildren(...nodes);
+    window.redrawChatList(() => $('chat-list').replaceChildren(...nodes));
   }
 
   // Forks under the chat they were made from, as in the Claude app: a line down the side and an arrow on the
@@ -1071,7 +1077,7 @@
   });
   // ⌘K opens it from anywhere in the window.
   document.addEventListener('keydown', (event) => {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !$('search-dialog').open) {
+    if ((event.metaKey || event.ctrlKey) && shortcutKey(event) === 'k' && !$('search-dialog').open) {
       event.preventDefault();
       openSearch();
     }
@@ -1112,7 +1118,7 @@
     target.addEventListener('mouseleave', () => { setHover(false); syncSidebarPeek(); });
   }
   document.addEventListener('keydown', (event) => {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'b') {
+    if ((event.metaKey || event.ctrlKey) && shortcutKey(event) === 'b') {
       event.preventDefault();
       toggleSidebar();
     }
@@ -1172,8 +1178,8 @@
     if (document.querySelector('dialog[open]')) return;
     let action;
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
-      if (event.key.toLowerCase() === 'n') action = 'new-session';
-      if (event.key === ',') action = 'settings';
+      if (shortcutKey(event) === 'n') action = 'new-session';
+      if (shortcutKey(event) === ',') action = 'settings';
     } else if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
       if (event.key === 'ArrowLeft') action = 'back';
       if (event.key === 'ArrowRight') action = 'forward';
@@ -1353,7 +1359,7 @@
         resolve(answer);
       };
       dialog.showModal();
-      (danger ? no : yes).focus();               // a destructive action is never one Enter away
+      (danger ? no : yes).focus({ focusVisible: true });               // a destructive action is never one Enter away
     });
   }
   // The main process asks through the window too (quitting with a team at work, a Codex limit reset).
@@ -1817,7 +1823,12 @@
         `<span class="menu-label"><span>${escapeHtml(item.label)}</span>${item.detail ? `<small>${escapeHtml(item.detail)}</small>` : ''}</span>${right}`);
       row.type = 'button';
       if (item.notes) row.querySelector('.menu-label > span').append(' ', notesHelp(item.notes));
-      row.onmouseenter = () => onSubmenu(item.submenu ? row : null, item);
+      // Only a mouse that moves: a menu opened from the keyboard may appear under a resting pointer.
+      row.onmousemove = (event) => {
+        if (!event.movementX && !event.movementY) return;
+        if (document.activeElement !== row && document.activeElement?.matches('.menu-item')) row.focus();   // one highlight
+        onSubmenu(item.submenu ? row : null, item);
+      };
       row.onclick = () => {
         if (item.submenu) return onSubmenu(row, item);
         closeMenu();
@@ -1874,6 +1885,7 @@
   }
 
   function closeMenu() {
+    if (!$('menu').hidden) window.leaveMenu();
     $('menu').hidden = true;
     $('submenu').hidden = true;
     submenuFor = null;
@@ -1881,12 +1893,19 @@
 
   document.addEventListener('keydown', (event) => {
     if ($('menu').hidden || event.metaKey || event.ctrlKey || event.altKey) return;
-    const item = menuItems.find((i) => i.key && i.key.toLowerCase() === event.key.toLowerCase());
+    const item = menuItems.find((i) => i.key && i.key.toLowerCase() === shortcutKey(event));
     if (!item) return;
     event.preventDefault();
     closeMenu();
     item.run();
   });
+
+  // The menu from the keyboard (keyboard.js).
+  window.closeMenu = closeMenu;
+  window.openSubmenuOf = (row) => {
+    const item = menuItems.filter((i) => !i.separator && !i.heading)[[...$('menu').querySelectorAll('.menu-item')].indexOf(row)];
+    return item?.submenu ? openSubmenu(row, item) : null;
+  };
 
   document.addEventListener('mousedown', (event) => {
     if (!$('menu').hidden && !$('menu').contains(event.target) && !$('submenu').contains(event.target)) closeMenu();
@@ -7126,7 +7145,14 @@
         part('list').replaceChildren(el('li', 'skills-empty', empty));
         return;
       }
-      const header = el('li', 'skill skill-header', `<span class="skill-info"></span><span class="col">On</span><span class="col">${noun === 'skill' ? 'Prefer' : 'Always'}</span><span class="col-actions"></span>`);
+      const header = el('li', 'skill skill-header', `<span class="skill-info"></span><span class="col">On</span><span class="col">${noun === 'skill' ? 'Prefer' : 'Always'}</span><span class="col-actions" aria-hidden="true"></span>`);
+      // Invisible copies of the row's buttons: the header's columns stay aligned at any label length (languages).
+      for (const label of ['Edit', 'Delete']) {
+        const spacer = el('button', 'ghost small', label);
+        spacer.type = 'button';
+        spacer.disabled = true;
+        header.querySelector('.col-actions').append(spacer);
+      }
       // Skills come in groups (Model Loom's, then Claude Code's): a title row where the group changes.
       const groupRow = (item, index) => (item.group && item.group !== items[index - 1]?.group
         ? [el('li', 'skill-group', `<b>${escapeHtml(item.group)}</b>${item.groupNote ? `<span>${escapeHtml(item.groupNote)}</span>` : ''}`)] : []);
@@ -7149,7 +7175,7 @@
         const edit = el('button', 'ghost small', 'Edit');
         edit.type = 'button';
         edit.onclick = () => openEditor(item);
-        const remove = el('button', 'icon-button', '🗑');
+        const remove = el('button', 'ghost small danger', 'Delete');
         remove.type = 'button';
         remove.title = 'Move to Trash';
         remove.onclick = async () => {
@@ -7319,12 +7345,34 @@
     showToast(`${result.deleted} ${result.deleted === 1 ? 'chat' : 'chats'} moved to ${TRASH.name}`);
   };
 
-  // Settings → Storage → Browse…: Model Loom's chats, largest first, picked with check boxes and deleted together.
-  const browser = { chats: [], picked: new Set() };
+  // Settings → Storage → Browse…: Model Loom's chats, sorted by date, name or size, picked with check boxes and deleted together.
+  const browser = { chats: [], picked: new Set(), sort: { by: 'size', down: true } };
+  try {
+    const saved = JSON.parse(localStorage.getItem('chats-browser-sort'));
+    if (['date', 'name', 'size'].includes(saved?.by)) browser.sort = { by: saved.by, down: !!saved.down };
+  } catch { /* largest first */ }
+  const browserChatName = (chat, info) => chatName(info?.customTitle || info?.firstPrompt || info?.summary || chat.title || chat.id.slice(0, 8), 120);
+  function sortBrowserChats(titles) {
+    const { by, down } = browser.sort;
+    const names = by === 'name' ? new Map(browser.chats.map((chat) => [chat.id, browserChatName(chat, titles.get(chat.id))])) : null;
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    const compare = {
+      date: (a, b) => (a.modified || 0) - (b.modified || 0),
+      name: (a, b) => collator.compare(names.get(a.id), names.get(b.id)),
+      size: (a, b) => a.bytes - b.bytes,
+    }[by];
+    browser.chats.sort((a, b) => (down ? -1 : 1) * compare(a, b) || (b.modified || 0) - (a.modified || 0));
+    for (const button of $('chats-browser-sort').querySelectorAll('button')) {
+      const active = button.dataset.sort === by;
+      button.setAttribute('aria-pressed', String(active));
+      button.classList.toggle('up', active && !down);
+    }
+  }
   function renderChatsBrowser() {
     const list = $('chats-browser-list');
     list.replaceChildren();
     const titles = new Map((state.history || []).map((info) => [info.sessionId, info]));
+    sortBrowserChats(titles);
     for (const chat of browser.chats) {
       const info = titles.get(chat.id);
       const row = el('label', 'chats-browser-row');
@@ -7334,7 +7382,7 @@
       box.checked = browser.picked.has(chat.id);
       box.onchange = () => { box.checked ? browser.picked.add(chat.id) : browser.picked.delete(chat.id); updateChatsBrowser(); };
       const name = el('span', 'chats-browser-name');
-      name.append(el('b', '', escapeHtml(chatName(info?.customTitle || info?.firstPrompt || info?.summary || chat.title || chat.id.slice(0, 8), 120))));
+      name.append(el('b', '', escapeHtml(browserChatName(chat, info))));
       if (info?.cwd || chat.cwd) name.append(el('span', '', escapeHtml(info?.cwd || chat.cwd)));
       const date = el('span', 'chats-browser-date', chat.modified ? new Date(chat.modified).toLocaleDateString() : '');
       // An eye in a frame before the date: the same Preview as in the row's menu.
@@ -7370,7 +7418,7 @@
   async function loadChatsBrowser() {
     $('chats-browser-list').replaceChildren(el('div', 'chats-browser-empty', '…'));
     const [chats] = await Promise.all([window.desk.storage.chats(), state.history ? null : refreshHistory()]);
-    browser.chats = chats.sort((a, b) => b.bytes - a.bytes);
+    browser.chats = chats;
     const ids = new Set(browser.chats.map((chat) => chat.id));
     for (const id of browser.picked) if (!ids.has(id)) browser.picked.delete(id);
     renderChatsBrowser();
@@ -7379,6 +7427,15 @@
     browser.picked.clear();
     $('chats-browser').showModal();
     loadChatsBrowser();
+  };
+  // A click sorts by that column (newest or largest first, names from A); a second click turns the order around.
+  $('chats-browser-sort').onclick = (event) => {
+    const by = event.target.closest('button')?.dataset.sort;
+    if (!by) return;
+    browser.sort = { by, down: browser.sort.by === by ? !browser.sort.down : by !== 'name' };
+    try { localStorage.setItem('chats-browser-sort', JSON.stringify(browser.sort)); } catch { /* not remembered */ }
+    renderChatsBrowser();
+    $('chats-browser-table').scrollTop = 0;
   };
   $('chats-browser-close').onclick = () => $('chats-browser').close();
   $('chats-browser-all').onchange = (event) => {

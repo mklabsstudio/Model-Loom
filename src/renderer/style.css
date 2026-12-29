@@ -203,6 +203,15 @@ select, input, textarea {
   padding: 7px 10px;
 }
 input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+/* The control the keyboard is on (keyboard.js); a mouse click does not show it. */
+:where(button, a, summary, li, label, div, span):focus-visible, :is(input[type="checkbox"], input[type="radio"], input[type="range"], select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chat-list :focus-visible { outline-offset: -2px; border-radius: 6px; }
+dialog:focus, dialog:focus-visible { outline: none; }
+:focus-visible { scroll-margin: 8px; }
+/* Fields as wide as their page, and what stands at the edge of a scrolled box (keyboard.js), have the ring inside: outside it is cut. */
+dialog :is(select, textarea, input:not([type="checkbox"], [type="radio"], [type="range"])):focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.ring-inside.ring-inside:focus-visible { outline-offset: -2px; }
+.primary.ring-inside.ring-inside:focus-visible { outline-color: var(--surface); outline-offset: -4px; }
 
 /* ------------------------------------------------------------ sidebar */
 
@@ -276,7 +285,7 @@ body.sidebar-peek .sidebar-shell { box-shadow: 0 10px 30px rgb(0 0 0 / 0.3); }
   color: var(--muted);
 }
 .list li:hover { background: var(--surface-2); color: var(--text); }
-.list li:hover .icon-button.tiny { visibility: visible; }
+.list li:hover .icon-button.tiny, .list li:focus-within > .icon-button.tiny { visibility: visible; }
 .list li.active { background: var(--sidebar-active); color: var(--text); }
 .list .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list .when { font-size: 11px; color: var(--faint); }
@@ -889,7 +898,8 @@ details > summary::-webkit-details-marker { display: none; }
 }
 .menu-item { display: flex; flex-direction: column; width: 100%; text-align: left; border: none; background: transparent; padding: 7px 10px 7px 26px; border-radius: 8px; position: relative; }
 .menu-item small { color: var(--faint); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.menu-item:hover { background: var(--surface-2); filter: none; }
+.menu-item:hover, .menu-item:focus-visible { background: var(--surface-2); filter: none; outline: none; }
+.menu:has(.menu-item:focus-visible) .menu-item:hover:not(:focus-visible, .open) { background: transparent; }   /* a resting pointer */
 .menu-item.checked::before { content: "✓"; position: absolute; left: 9px; top: 7px; color: var(--accent); }
 .menu-separator { height: 1px; background: var(--border-soft); margin: 5px 4px; }
 .menu-heading { color: var(--faint); font-size: 11.5px; font-weight: 600; padding: 6px 10px 3px; }
@@ -930,11 +940,25 @@ dialog .toast { position: absolute; bottom: 76px; }
 .storage-size { color: var(--muted); margin-left: 4px; }
 .storage-row button { flex-shrink: 0; }
 .storage-actions { display: flex; gap: 8px; flex-shrink: 0; }
-.chats-browser[open] { width: min(920px, 94vw); height: min(760px, 90vh); display: flex; flex-direction: column; }   /* Settings' size */
+.chats-browser[open] { width: min(920px, 94vw); height: min(800px, 94vh); display: flex; flex-direction: column; }   /* Settings' size */
 .chats-browser h2 { margin: 0 0 4px; }
-.chats-browser-all { margin: 10px 0 6px; }
-.chats-browser-list { flex: 1; min-height: 0; overflow-y: auto; border: 1px solid var(--border-soft); border-radius: 8px; }
-.chats-browser-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 10px; padding: 6px 10px; font-size: 13px; cursor: pointer; border-bottom: 1px solid var(--border-soft); }
+.chats-browser .chats-browser-all { margin: 10px 0 8px; padding-left: 11px; column-gap: 10px; }   /* its box and text over the rows' (border and padding) */
+/* Column titles over the list, as in Finder: they stay on top while it scrolls, and a click sorts by that column. */
+.chats-browser-sort { position: sticky; top: 0; z-index: 1; display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding: 0 10px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.chats-browser-sort button { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; margin: 5px 0; padding: 3px 0; font-size: 12px; font-weight: 400; color: var(--muted); background: none; border: 0; border-radius: 0; cursor: pointer; }
+.chats-browser-sort button:hover { color: var(--text); background: none; }
+.chats-browser-sort button[aria-pressed="true"] { color: var(--text); font-weight: 600; }
+.chats-browser-sort [data-sort="name"] { grid-column: 2 / 4; }
+.chats-browser-sort [data-sort="date"], .chats-browser-sort [data-sort="size"] { margin-left: -5px; padding-left: 9px; border-left: 1px solid var(--border); }
+.chats-browser-sort svg { width: 11px; height: 11px; flex-shrink: 0; visibility: hidden; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.chats-browser-sort [aria-pressed="true"] svg { visibility: visible; }
+.chats-browser-sort .up svg { transform: rotate(180deg); }
+.chats-browser-rows { display: contents; }
+.chats-browser-rows .chats-browser-empty { grid-column: 1 / -1; }
+.chats-browser-rows .chats-browser-date { padding-left: 5px; text-align: left; }
+.chats-browser-list { scroll-padding-top: 34px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; column-gap: 10px; align-content: start; flex: 1; min-height: 0; overflow-y: auto; border: 1px solid var(--border-soft); border-radius: 8px; }
+.chats-browser-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; padding: 6px 10px; font-size: 13px; cursor: pointer; border-bottom: 1px solid var(--border-soft); }
+.chats-browser .chats-browser-row { margin: 0; gap: 0 10px; }   /* over the dialogs' label margin and gap */
 .chats-browser-row:last-child { border-bottom: none; }
 .chats-browser-row:hover { background: var(--hover, rgba(127, 127, 127, 0.08)); }
 .chats-browser-name { min-width: 0; display: flex; flex-direction: column; }
@@ -943,7 +967,7 @@ dialog .toast { position: absolute; bottom: 76px; }
 .chats-browser-size { font-variant-numeric: tabular-nums; text-align: right; min-width: 64px; }
 #chats-browser-delete:disabled { opacity: 0.45; cursor: default; }
 /* Browse → Preview: the size of the Settings window, the chat's messages scrolled inside. */
-.chat-preview[open] { width: min(920px, 94vw); height: min(760px, 90vh); display: flex; flex-direction: column; }
+.chat-preview[open] { width: min(920px, 94vw); height: min(800px, 94vh); display: flex; flex-direction: column; }
 .chat-preview h2 { margin: 0 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-preview-messages { flex: 1; min-height: 0; margin: 8px 0 0; padding: 12px 16px; border: 1px solid var(--border-soft); border-radius: 8px; }
 .chat-preview-tool { font-size: 12px; color: var(--muted); margin: 2px 0; }
@@ -988,7 +1012,7 @@ dialog h2 { margin: 0; font-size: 17px; }
 .tab:not(.active):not(:disabled):hover { color: var(--text); }
 .tab.active, .tab.active:hover { background: var(--surface-2); color: var(--text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--border); }
 .tab:focus { outline: none; }
-.tab:focus-visible { outline: 2px solid var(--accent-soft); }
+.tab:focus-visible { outline: 2px solid var(--accent); }
 .tab-panel.editing .skills-toolbar, .tab-panel.editing .skill-new, .tab-panel.editing [data-role=footer] { display: none; }
 .tab-panel.creating .skills-toolbar, .tab-panel.creating [data-role=footer] { display: none; }
 
@@ -1044,7 +1068,8 @@ dialog label.context-selection { padding: 0; border: 0; align-items: center; whi
 .plugins-note { margin: 0; font-size: 12.5px; color: var(--muted); }
 
 .switch { position: relative; width: 34px; height: 20px; flex-shrink: 0; cursor: pointer; }
-.switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+.switch input { opacity: 0; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; cursor: inherit; }   /* over the drawn switch */
+.switch input:focus-visible + .slider { outline: 2px solid var(--accent); outline-offset: 2px; }
 .slider { position: absolute; inset: 0; background: var(--border); border-radius: 99px; transition: background 0.15s; }
 .slider::before { content: ""; position: absolute; width: 16px; height: 16px; left: 2px; top: 2px; background: #fff; border-radius: 50%; transition: transform 0.15s; }
 .switch input:checked + .slider { background: var(--accent); }
@@ -1256,7 +1281,9 @@ a.md-file-link { color: var(--accent); text-decoration: underline; text-underlin
 /* "On" and "Always" columns in the Skills and Rules lists */
 .skill .col { width: 52px; display: flex; justify-content: center; flex-shrink: 0; }
 .skill .switch.col { width: 34px; margin: 0 9px; }
-.skill .col-actions { display: flex; align-items: center; gap: 6px; width: 96px; justify-content: flex-end; flex-shrink: 0; }
+.skill .col-actions { display: flex; align-items: center; gap: 6px; justify-content: flex-end; flex-shrink: 0; }
+.skill .col-actions button { white-space: nowrap; }
+.skill-header .col-actions { visibility: hidden; height: 0; overflow: hidden; }
 .skill-header { padding-top: 7px; padding-bottom: 7px; font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.04em; position: sticky; top: 0; background: var(--surface); z-index: 1; }
 .switch.disabled { opacity: 0.35; cursor: default; }
 
@@ -1276,7 +1303,7 @@ a.md-file-link { color: var(--accent); text-decoration: underline; text-underlin
 @media (prefers-reduced-motion: reduce) { .chat-skeleton { animation: none; } }
 .list li .pin { visibility: hidden; padding: 2px 4px; }
 .list li .pin .ico { width: 14px; height: 14px; }
-.list li:hover .pin, .list li .pin.pinned { visibility: visible; }
+.list li:hover .pin, .list li:focus-within > .pin, .list li .pin.pinned { visibility: visible; }
 .list li .pin.pinned { color: var(--accent); }
 .spinner.small { width: 10px; height: 10px; border-width: 1.5px; flex-shrink: 0; }
 
@@ -1653,7 +1680,7 @@ dialog.skill-picker { width: min(520px, 92vw); padding: 18px 18px 12px; }
 #settings-dialog .tab-panel { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
 /* macOS draws its scrollbar over the content: a strip taken from the dialog's padding keeps it off the cards and
    the Close/Save buttons at the bottom. */
-#settings-dialog .tab-panel { padding-right: 14px; margin-right: -14px; }
+#settings-dialog .tab-panel { padding-right: 14px; margin-right: -14px; padding-left: 6px; margin-left: -6px; }   /* left: room for the focus ring */
 #settings-dialog .tab-panel > .dialog-actions { margin-top: auto; padding-top: 12px; position: sticky; bottom: 0; background: var(--surface); }
 /* A fade above the buttons: a card that scrolls under them dims out instead of ending in a hard cut. Over empty
    space it does not show. */
@@ -1862,3 +1889,14 @@ dialog .use-last-model label.check input { margin: 0; }
 .notify-access .hint { margin: 0; }
 .notify-access-ok { font-size: 13px; color: var(--muted); }
 .notify-row select { width: auto; max-width: 50%; margin: 0; flex-shrink: 0; }
+/* What shows only under the pointer shows for the keyboard too. */
+.section-head:has(:focus-visible) :is(.add, .chev), .msg-actions:has(:focus-visible) { opacity: 1; }
+/* One (?) note at a time (data-by, keyboard.js): of the focused mark or of the one under the pointer, not both. */
+:root[data-by="keys"] :is(.model-help, .account-info, .multi-main-info):not(:focus-visible, .open) > :is(.model-help-note, .account-pop, .multi-main-pop),
+:root[data-by="pointer"] :is(.model-help, .account-info, .multi-main-info):not(:hover, .open) > :is(.model-help-note, .account-pop, .multi-main-pop),
+:root[data-by="keys"]:has(:is(.model-help, .account-info, .multi-main-info):focus-visible) .model-help.open:not(:focus-visible) > .model-help-note,
+:root[data-by="pointer"]:has(:is(.model-help, .account-info, .multi-main-info):hover) .model-help.open:not(:hover) > .model-help-note { display: none !important; }
+/* A square ring around the (?) mark the keyboard is on. */
+:is(.model-help, .account-info):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.multi-main-info:focus-visible::before { content: ''; position: absolute; inset: -5px; border: 2px solid var(--accent); border-radius: 4px; pointer-events: none; }
+#messages:focus, #messages:focus-visible { outline: none; }   /* the chat after Escape in the box: it scrolls, no ring */

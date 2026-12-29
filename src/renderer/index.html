@@ -280,10 +280,16 @@
   </dialog>
   <dialog id="chats-browser" class="chats-browser" aria-labelledby="chats-browser-title">
     <h2 id="chats-browser-title">Model Loom chats</h2>
-    <p class="hint">Largest first.</p>
     <p class="hint" id="chats-browser-hint"></p>
     <label class="check chats-browser-all"><input type="checkbox" id="chats-browser-all"> Select all <span id="chats-browser-count" class="storage-size"></span></label>
-    <div id="chats-browser-list" class="chats-browser-list" role="list"></div>
+    <div id="chats-browser-table" class="chats-browser-list">
+      <div id="chats-browser-sort" class="chats-browser-sort" role="group" aria-label="Sort by">
+        <button type="button" data-sort="name"><span>Name</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></button>
+        <button type="button" data-sort="date"><span>Date</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></button>
+        <button type="button" data-sort="size"><span>Size</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></button>
+      </div>
+      <div id="chats-browser-list" class="chats-browser-rows" role="list"></div>
+    </div>
     <div class="dialog-actions">
       <button type="button" class="ghost" id="chats-browser-close">Close</button>
       <button type="button" class="primary danger-fill" id="chats-browser-delete" disabled>Delete selected</button>
@@ -482,7 +488,7 @@
 
     <section class="tab-panel appearance-panel" data-panel="appearance" hidden>
       <div class="appearance-layout">
-      <nav class="appearance-nav" role="tablist" aria-label="Appearance">
+      <nav class="appearance-nav" role="tablist" aria-orientation="vertical" aria-label="Appearance">
         <button type="button" class="appearance-nav-item active" data-appearance="themes" role="tab">Themes</button>
         <button type="button" class="appearance-nav-item" data-appearance="text-size" role="tab">Text Size</button>
       </nav>
@@ -774,6 +780,7 @@
   <script src="markdown.js"></script>
   <script src="file-links.js"></script>
   <script src="multi-progress.js"></script>
+  <script src="keyboard.js"></script>
   <script src="app.js"></script>
   <script src="panel.js"></script>
 </body>

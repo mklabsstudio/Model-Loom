@@ -1,5 +1,21 @@
 # Model Loom changelog
 
+## 0.4.2
+
+### Added
+
+- The window works from the keyboard: arrows move to the nearest control in dialogs, Settings, the sidebar and cards, open and close menus, and Enter presses what is focused. A ring shows where the keyboard is; Escape in the message box lets the arrows scroll the chat.
+- Settings → Storage → Browse: sort the chats by name, date or size with a click on the column title; a second click turns the order around. The choice is remembered.
+
+### Changed
+
+- Skills and Rules lists: Delete is a button with its name instead of a trash can icon, and the column titles stay over their columns in every language.
+- The chats browser and the chat preview are a little taller.
+
+### Fixed
+
+- Shortcuts (⌘K, ⌘B, ⌘N and others, also in the terminal) work with a non-Latin keyboard layout, such as Ukrainian or Korean.
+
 ## 0.4.1
 
 ### Added
